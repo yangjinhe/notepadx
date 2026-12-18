@@ -18,3 +18,4 @@ npx-plugin-js = { path = "../npx-plugin-js" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+url.workspace = true

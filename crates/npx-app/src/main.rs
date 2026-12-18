@@ -4,6 +4,7 @@ mod cli;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{px, AppContext as _, Size, TaskExt as _, WindowOptions};
@@ -38,14 +39,23 @@ fn main() -> ExitCode {
     let _ = std::fs::create_dir_all(&data_dir);
     let _ = std::fs::create_dir_all(data_dir.join("plugins"));
 
+    // 平台“打开方式/右键打开”回调可能早于窗口创建触发，先写入共享队列。
+    let open_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let open_urls_for_cb = open_urls.clone();
     let boot = BootConfig {
         data_dir,
         initial_files: parsed.files,
         initial_diff: parsed.diff,
         portable,
+        open_urls,
     };
 
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    application.on_open_urls(move |urls| {
+        if let Ok(mut guard) = open_urls_for_cb.lock() {
+            guard.extend(urls);
+        }
+    });
     application.run(move |cx| {
         gpui_kit::init(cx);
         let window_options = WindowOptions {

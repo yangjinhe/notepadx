@@ -705,6 +705,22 @@ impl DocumentStore {
         removed
     }
 
+    /// 将指定标签移动到新的顺序位置（越界会被夹到末尾）。
+    ///
+    /// 拖动排序只影响标签顺序，不改变当前激活标签或文档内容。
+    pub fn move_document(&mut self, id: DocumentId, to_index: usize) -> bool {
+        if !self.documents.contains_key(&id) {
+            return false;
+        }
+        let Some(from_index) = self.order.iter().position(|x| *x == id) else {
+            return false;
+        };
+        self.order.remove(from_index);
+        let insert_at = to_index.min(self.order.len());
+        self.order.insert(insert_at, id);
+        true
+    }
+
     /// 未命名草稿计数器当前值（用于会话恢复，避免重名）。
     pub fn untitled_counter(&self) -> u64 {
         self.untitled_counter
@@ -787,6 +803,21 @@ mod tests {
         assert_eq!(doc.encoding(), gbk);
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn move_document_reorders_tabs() {
+        let mut store = DocumentStore::new();
+        let a = store.new_untitled();
+        let b = store.new_untitled();
+        let c = store.new_untitled();
+        store.set_active(b);
+        assert!(store.move_document(a, 2));
+        assert_eq!(store.order(), &[b, c, a]);
+        assert_eq!(store.active_id(), Some(b));
+        assert!(store.move_document(c, 0));
+        assert_eq!(store.order(), &[c, b, a]);
+        assert!(!store.move_document(DocumentId::new(), 1));
     }
 
     #[test]

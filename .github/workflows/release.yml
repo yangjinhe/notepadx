@@ -77,7 +77,7 @@ jobs:
           Terminal=false
           Type=Application
           Categories=Utility;TextEditor;
-          MimeType=text/plain;application/json;
+          MimeType=text/plain;text/markdown;text/csv;text/xml;application/json;application/xml;application/x-yaml;text/x-python;text/x-rust;text/javascript;
           EOF
           tar -C build-stage -czf "dist/notepadx-${VERSION}-linux-x86_64.tar.gz" "notepadx-${VERSION}-linux-x86_64"
 
@@ -107,6 +107,20 @@ jobs:
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleDocumentTypes</key>
+            <array>
+              <dict>
+                <key>CFBundleTypeName</key><string>Text Document</string>
+                <key>CFBundleTypeRole</key><string>Editor</string>
+                <key>LSHandlerRank</key><string>Alternate</string>
+                <key>LSItemContentTypes</key>
+                <array>
+                  <string>public.text</string>
+                  <string>public.plain-text</string>
+                  <string>public.data</string>
+                </array>
+              </dict>
+            </array>
           </dict>
           </plist>
           EOF

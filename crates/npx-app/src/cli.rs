@@ -40,6 +40,8 @@ where
                 parsed.files.extend(iter.map(PathBuf::from));
                 break;
             }
+            // macOS Finder 启动应用时可能附带进程序列号参数，直接忽略。
+            other if other.starts_with("-psn_") => {}
             other if other.starts_with('-') => {
                 return Err(format!("未知参数: {other}"));
             }
@@ -162,6 +164,12 @@ mod tests {
     fn rejects_unknown_and_incomplete_diff() {
         assert!(parse_args(args(&["--nope"])).is_err());
         assert!(parse_args(args(&["--diff", "only-one"])).is_err());
+    }
+
+    #[test]
+    fn ignores_macos_psn_argument() {
+        let parsed = parse_args(args(&["-psn_0_123456", "notes.txt"])).unwrap();
+        assert_eq!(parsed.files, vec![PathBuf::from("notes.txt")]);
     }
 
     #[test]

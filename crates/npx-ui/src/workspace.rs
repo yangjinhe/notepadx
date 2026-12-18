@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -17,9 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, relative, rgba, AnyElement, App, AppContext as _, Context, Entity, ExternalPaths,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, PathPromptOptions,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px, relative, rgba, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
+    ExternalPaths, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use npx_core::{
     diff_texts, encoding_by_name, format_json, sort_lines, CommandRegistry, CommandSource,
@@ -32,6 +32,7 @@ use npx_plugin_api::{
 use npx_plugin_js::QuickJsPluginManager;
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use url::Url;
 
 use crate::bridge::{BridgeRequest, UiHostBridge};
 use crate::builtins::BUILTIN_PLUGINS;
@@ -80,6 +81,36 @@ pub struct BootConfig {
     pub initial_files: Vec<PathBuf>,
     pub initial_diff: Option<(PathBuf, PathBuf)>,
     pub portable: bool,
+    /// 平台通过“打开方式/右键打开”传入的文件 URL 队列，由 Workspace 轮询消费。
+    pub open_urls: Arc<Mutex<Vec<String>>>,
+}
+
+/// 标签拖拽排序的载荷。
+#[derive(Clone)]
+struct TabDrag {
+    id: DocumentId,
+    title: String,
+}
+
+/// 拖动标签时跟随鼠标的预览块。
+struct TabDragPreview {
+    title: String,
+}
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().tab_active)
+            .text_color(cx.theme().tab_active_foreground)
+            .shadow_md()
+            .opacity(0.9)
+            .child(Label::new(self.title.clone()).text_sm())
+    }
 }
 
 /// 工作区根视图。
@@ -115,6 +146,8 @@ pub struct Workspace {
 
     // 会话自动保存防抖
     autosave_epoch: u64,
+    // 外部“打开方式”传入的文件 URL 队列
+    external_open_urls: Arc<Mutex<Vec<String>>>,
 }
 
 impl Workspace {
@@ -235,6 +268,13 @@ impl Workspace {
         if documents.is_empty() {
             documents.new_untitled();
         }
+        let initial_open_urls: Vec<String> = {
+            let mut guard = boot
+                .open_urls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *guard)
+        };
 
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewTabAction, Some("NotePadX")),
@@ -330,8 +370,12 @@ impl Workspace {
             bridge_rx: Some(bridge_rx),
             pending_requests: VecDeque::new(),
             autosave_epoch: 0,
+            external_open_urls: boot.open_urls,
         };
         workspace.ensure_active_editor(window, cx);
+        if !initial_open_urls.is_empty() {
+            workspace.open_urls(&initial_open_urls, cx);
+        }
         workspace.refresh_native_menus(cx);
         workspace
     }
@@ -367,6 +411,62 @@ impl Workspace {
             }
         })
         .detach();
+
+        // 轮询平台“打开方式/右键打开”回调投递的文件 URL，并作为新标签页打开。
+        let open_urls = self.external_open_urls.clone();
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let pending: Vec<String> = {
+                let mut guard = open_urls
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::take(&mut *guard)
+            };
+            if pending.is_empty() {
+                continue;
+            }
+            if weak
+                .update(cx, |this, cx| this.open_urls(&pending, cx))
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// 处理平台传来的文件 URL / 路径并打开为标签页。
+    pub fn open_urls(&mut self, urls: &[String], cx: &mut Context<Self>) {
+        let mut opened = 0usize;
+        for raw in urls {
+            if let Some(path) = file_url_to_path(raw) {
+                if path.is_file() {
+                    self.open_file_path(path, None, cx);
+                    opened += 1;
+                }
+            }
+        }
+        if opened > 1 {
+            self.status = StatusMessage::success(format!("已打开 {opened} 个文件"));
+            cx.notify();
+        }
+    }
+
+    /// 把拖动中的标签移动到目标标签所在位置。
+    fn move_tab(&mut self, dragged: DocumentId, target: DocumentId, cx: &mut Context<Self>) {
+        if dragged == target {
+            return;
+        }
+        let order = self.documents.order().to_vec();
+        let Some(target_index) = order.iter().position(|id| *id == target) else {
+            return;
+        };
+        if self.documents.move_document(dragged, target_index) {
+            self.schedule_autosave(cx);
+            cx.notify();
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -2468,7 +2568,7 @@ impl Render for Workspace {
                         )
                     })
                     .child(
-                        Label::new(title)
+                        Label::new(title.clone())
                             .text_sm()
                             .when(is_active, |label| {
                                 label
@@ -2507,6 +2607,21 @@ impl Render for Workspace {
                             .position(|x| *x == id)
                             .unwrap_or(0);
                         this.activate_tab_index(idx, window, cx);
+                    }))
+                    .on_drag(
+                        TabDrag {
+                            id,
+                            title: title.clone(),
+                        },
+                        |drag: &TabDrag, _offset, _window, cx| {
+                            cx.new(|_| TabDragPreview {
+                                title: drag.title.clone(),
+                            })
+                        },
+                    )
+                    .drag_over::<TabDrag>(|style, _, _, _| style)
+                    .on_drop::<TabDrag>(cx.listener(move |this, drag: &TabDrag, _window, cx| {
+                        this.move_tab(drag.id, id, cx);
                     }))
                     .into_any_element()
             })
@@ -2577,8 +2692,28 @@ impl Render for Workspace {
                             .min_w(px(0.))
                             .h_full()
                             .items_stretch()
-                            .overflow_x_scroll()
-                            .children(tab_elements),
+                            .overflow_hidden()
+                            .child(
+                                h_flex()
+                                    .h_full()
+                                    .flex_none()
+                                    .items_stretch()
+                                    .children(tab_elements),
+                            )
+                            .child(
+                                div()
+                                    .id("tab-strip-empty")
+                                    .flex_1()
+                                    .min_w(px(36.))
+                                    .h_full()
+                                    .on_click(cx.listener(
+                                        |this, event: &ClickEvent, window, cx| {
+                                            if event.click_count() >= 2 {
+                                                this.new_tab(window, cx);
+                                            }
+                                        },
+                                    )),
+                            ),
                     )
                     .child(
                         h_flex().flex_none().items_center().px_2().child(
@@ -2690,6 +2825,20 @@ fn syntax_from_label(label: &str) -> SyntaxId {
         "ini" => SyntaxId::Ini,
         "plaintext" | "plain" | "text" | "txt" => SyntaxId::PlainText,
         _ => SyntaxId::PlainText,
+    }
+}
+
+/// 将平台“打开方式”回调传入的 file:// URL 或普通路径解析为本地路径。
+fn file_url_to_path(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("file://") {
+        let url = Url::parse(raw).ok()?;
+        url.to_file_path().ok()
+    } else {
+        Some(PathBuf::from(raw))
     }
 }
 
