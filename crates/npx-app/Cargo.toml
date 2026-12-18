@@ -1,0 +1,21 @@
+[package]
+name = "npx-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "NotepadX desktop application entry point"
+
+[[bin]]
+name = "notepadx"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+npx-core = { path = "../npx-core" }
+npx-ui = { path = "../npx-ui" }
+
+[dev-dependencies]
+tempfile.workspace = true

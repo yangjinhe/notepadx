@@ -1,0 +1,64 @@
+//! NotepadX 桌面应用入口：解析 CLI、探测便携目录并打开 GPUI 主窗口。
+
+mod cli;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::{px, AppContext as _, Size, TaskExt as _, WindowOptions};
+use npx_ui::workspace::BootConfig;
+use npx_ui::Workspace;
+
+fn main() -> ExitCode {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let parsed = match cli::parse_args(raw_args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("参数错误: {err}\n\n{}", cli::HELP_TEXT);
+            return ExitCode::from(2);
+        }
+    };
+    if parsed.help {
+        print!("{}", cli::HELP_TEXT);
+        return ExitCode::SUCCESS;
+    }
+    if parsed.version {
+        println!("notepadx {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let env_home = cli::env_home_dir();
+    let portable = cli::is_portable(parsed.portable, &exe_dir);
+    let data_dir = cli::resolve_data_dir(parsed.portable, &exe_dir, env_home.as_deref());
+    let _ = std::fs::create_dir_all(&data_dir);
+    let _ = std::fs::create_dir_all(data_dir.join("plugins"));
+
+    let boot = BootConfig {
+        data_dir,
+        initial_files: parsed.files,
+        initial_diff: parsed.diff,
+        portable,
+    };
+
+    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    application.run(move |cx| {
+        gpui_kit::init(cx);
+        let window_options = WindowOptions {
+            window_min_size: Some(Size::new(px(860.), px(560.))),
+            ..TitleBar::window_options()
+        };
+        let boot = boot.clone();
+        gpui_kit::open_window(window_options, cx, move |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(window, cx, boot));
+            workspace.update(cx, |workspace, cx| workspace.start_background_tasks(cx));
+            workspace
+        })
+        .detach_and_log_err(cx);
+    });
+    ExitCode::SUCCESS
+}

@@ -1,0 +1,139 @@
+# NotepadX
+
+面向 AI 时代的现代跨平台轻量级文本工作台（Notepad++ 灵魂 + GPUI 现代界面 + QuickJS 插件体系）。
+
+- 技术栈：**Rust + GPUI (`gpui-component`) + `rquickjs`**
+- 目标平台：Windows 10/11、macOS（Apple Silicon / Intel）、Linux（Wayland / X11）
+- 许可证：MIT
+
+> 对原实施计划的可行性评估与当前实现范围，见 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)；架构说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；插件开发见 [`docs/PLUGIN_DEV.md`](docs/PLUGIN_DEV.md)。
+
+## 已实现能力（当前代码）
+
+| 模块 | 状态 |
+| :--- | :--- |
+| Cargo Workspace 分层（core / plugin-api / plugin-js / ui / app） | ✅ |
+| 文档模型：多标签、脏状态、`revision` 乐观锁 | ✅ |
+| 编码探测与转换：UTF-8(BOM)、UTF-16 LE/BE、GBK/GB18030、Shift-JIS、Big5、Windows-1252 等 | ✅ |
+| 换行符探测、LF/CRLF/CR 切换、保存时按编码/EOL 写回 | ✅ |
+| Session 草稿自动持久化：500ms 防抖 + 原子 `rename` + 崩溃残余 `.tmp` 容错 + 外部修改检测 | ✅ |
+| 行列级 + 字符级 Diff，支持两个未命名标签页/任意文本文档 | ✅ |
+| 文本工作台：排序/去重/空行/行尾空白、正则查找替换、JSON/YAML/TOML/XML/CSV、Base64/URL/Hex/JWT | ✅ |
+| 插件协议：`manifest.json`、声明式权限、HTTP 域名白名单（禁用重定向）、`HostBridge` | ✅ |
+| QuickJS 运行时：每插件独立运行时/上下文、32MB 内存上限、死循环超时中断、沙箱测试 | ✅ |
+| 插件热重载、内置 3 款插件（`ai-transform` / `json-yaml-tools` / `text-utils`） | ✅ |
+| GPUI 工作区：标签栏、代码编辑器、侧栏与 Markdown 大纲、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、状态栏 | ✅ |
+| 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、多文件） | ✅ |
+| GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |
+| 三端真机 IME 验证、列块编辑、单实例、原生菜单/托盘、安装包签名、AppImage/MSI、设置页与授权弹窗 | ⏳ 见路线图 |
+
+## 快速开始
+
+环境要求：Rust 1.87+（仓库通过 `rust-toolchain.toml` 固定为 1.100.1）；Linux 需安装 GPUI 构建依赖（见下）。
+
+```bash
+# 运行核心与插件测试（无需 GUI）
+cargo test -p npx-core -p npx-plugin-api -p npx-plugin-js
+
+# 全量检查
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 启动桌面应用
+cargo run -p npx-app -- --portable
+cargo run -p npx-app -- --diff a.txt b.txt
+```
+
+Linux 构建依赖（Debian/Ubuntu）：
+
+```bash
+sudo apt-get install -y \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxcb-xkb-dev libxcb-xinput-dev libfontconfig1-dev libfreetype6-dev \
+  libasound2-dev libvulkan-dev libssl-dev
+```
+
+## 常用快捷键
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Ctrl/Cmd + N` | 新建标签页 |
+| `Ctrl/Cmd + O` / `S` / `Shift+S` | 打开 / 保存 / 另存为 |
+| `Ctrl/Cmd + W` | 关闭当前标签页 |
+| `Ctrl/Cmd + F` | 查找/替换条 |
+| `Ctrl/Cmd + Shift + P` | 命令面板（内置命令 + 插件命令） |
+| `Ctrl/Cmd + B` | 显示/隐藏侧边栏（标签、Markdown 大纲、插件） |
+| `Ctrl + Shift + D` | 对比两个标签页 |
+| `Ctrl + Shift + M` | Markdown 分屏预览 |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | 切换标签页 |
+
+## 数据目录与便携模式
+
+- 便携模式：传入 `--portable`，或可执行文件同目录下存在 `portable/` 文件夹时，数据写入 `<可执行文件目录>/portable/`。
+- 标准模式：
+  - Linux：`$XDG_CONFIG_HOME/notepadx` 或 `~/.config/notepadx`
+  - macOS：`~/Library/Application Support/NotepadX`
+  - Windows：`%APPDATA%/notepadx`
+- 目录结构：
+  - `session/manifest.json` + `session/drafts/<doc-id>.txt`：自动恢复的草稿与标签状态
+  - `plugins/<plugin-id>/manifest.json` + 入口 JS：外部插件目录，启动或“重载插件”时加载
+
+## 插件开发（30 行示例）
+
+把下面目录放入 `<data_dir>/plugins/hello/`，点击工具栏“重载插件”或命令面板 `plugins.reload`：
+
+```json
+{
+  "id": "hello",
+  "name": "Hello Plugin",
+  "version": "0.1.0",
+  "entry": "index.js",
+  "contributes": {
+    "commands": [{ "id": "hello.upper", "title": "Hello: 选区转大写" }]
+  }
+}
+```
+
+```js
+globalThis.onCommand = async function (ctx) {
+  const sel = await ctx.editor.getSelection();
+  if (!sel.text) {
+    await ctx.ui.toast("请先选中文本", "warn");
+    return;
+  }
+  const accepted = await ctx.editor.proposeDiff(sel.text.toUpperCase(), {
+    title: "转为大写",
+    scope: "selection",
+  });
+  await ctx.ui.toast(accepted ? "已应用" : "已放弃", "info");
+};
+```
+
+完整类型声明与快捷键/权限说明见 [`sdk/notepadx.d.ts`](sdk/notepadx.d.ts) 与 [`docs/PLUGIN_DEV.md`](docs/PLUGIN_DEV.md)。
+
+## AI 插件配置
+
+内置 `ai-transform` 默认访问本地 Ollama OpenAI 兼容接口：
+
+1. 启动 Ollama（例如 `ollama serve` 并拉取 `qwen2.5:14b`）。
+2. 在编辑器中选中文本，命令面板执行 `AI: 改写选中文本...`。
+3. 在弹出框中输入改写要求，插件会生成建议并以 Inline Diff 展示，按 Accept/Reject 决定是否写回。
+
+若要使用 OpenAI/DeepSeek 或其他兼容服务，需要编辑 [plugins-builtin/ai-transform/manifest.json](plugins-builtin/ai-transform/manifest.json) 的 `permissions.http` 白名单并在宿主设置中配置 `baseUrl` / `apiKey` / `model`（设置持久化页面仍在路线图中，当前宿主设置读取接口已预留）。
+
+## 发布流程
+
+推送 `v*` 标签（或在 Actions 页面手动触发 `Release`）：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+发布工作流会构建并上传：
+
+- Linux：`notepadx-<version>-linux-x86_64.tar.gz`
+- macOS：`NotepadX.app` 打包的 `.dmg` 与 `.zip`（arm64 / x86_64）
+- Windows：`notepadx-<version>-windows-x86_64.zip`

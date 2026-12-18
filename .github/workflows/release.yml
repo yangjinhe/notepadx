@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: macos-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GPUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxcb-xinput-dev libfontconfig1-dev libfreetype6-dev \
+            libasound2-dev libvulkan-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: release-${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked -p npx-app --target ${{ matrix.target }}
+
+      - name: Package Linux tarball
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="dev"; fi
+          STAGE="build-stage/notepadx-${VERSION}-linux-x86_64"
+          mkdir -p "$STAGE" dist
+          cp "target/${{ matrix.target }}/release/notepadx" "$STAGE/"
+          cp README.md LICENSE "$STAGE/"
+          cp -r sdk plugins-builtin "$STAGE/"
+          cat > "$STAGE/notepadx.desktop" <<'EOF'
+          [Desktop Entry]
+          Name=NotepadX
+          Comment=AI-era lightweight text workbench
+          Exec=notepadx %F
+          Terminal=false
+          Type=Application
+          Categories=Utility;TextEditor;
+          MimeType=text/plain;application/json;
+          EOF
+          tar -C build-stage -czf "dist/notepadx-${VERSION}-linux-x86_64.tar.gz" "notepadx-${VERSION}-linux-x86_64"
+
+      - name: Package macOS app, dmg and zip
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="dev"; fi
+          PLATFORM="${{ matrix.platform }}"
+          APP="build-stage/NotepadX.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dist
+          cp "target/${{ matrix.target }}/release/notepadx" "$APP/Contents/MacOS/notepadx"
+          cp README.md LICENSE "$APP/Contents/Resources/"
+          cp -r sdk plugins-builtin "$APP/Contents/Resources/"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>NotepadX</string>
+            <key>CFBundleDisplayName</key><string>NotepadX</string>
+            <key>CFBundleIdentifier</key><string>com.notepadx.app</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleExecutable</key><string>notepadx</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          hdiutil create -volname "NotepadX" -srcfolder "$APP" -ov -format UDZO "dist/notepadx-${VERSION}-${PLATFORM}.dmg"
+          (cd build-stage && zip -r -q "../dist/notepadx-${VERSION}-${PLATFORM}.zip" NotepadX.app)
+
+      - name: Package Windows zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
+          $stage = "build-stage\notepadx-$version-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage, "dist" | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\notepadx.exe" $stage
+          Copy-Item README.md, LICENSE $stage
+          Copy-Item -Recurse sdk, plugins-builtin $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\notepadx-$version-windows-x86_64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true

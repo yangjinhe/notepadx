@@ -1,0 +1,46 @@
+{
+  "id": "ai-transform",
+  "name": "AI Text Transform",
+  "version": "0.1.0",
+  "entry": "index.js",
+  "permissions": {
+    "http": [
+      "https://api.openai.com/*",
+      "https://api.deepseek.com/*",
+      "http://localhost:11434/*",
+      "http://127.0.0.1:11434/*"
+    ]
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "ai.rewrite",
+        "title": "AI: 改写选中文本...",
+        "shortcut": "ctrl-shift-k",
+        "menu": ["editor/context", "tools"]
+      },
+      {
+        "id": "ai.chat_selection",
+        "title": "AI: 对选中文本提问...",
+        "menu": ["editor/context", "tools"]
+      }
+    ],
+    "settings": [
+      {
+        "key": "baseUrl",
+        "type": "string",
+        "default": "http://localhost:11434/v1"
+      },
+      {
+        "key": "apiKey",
+        "type": "secret",
+        "default": ""
+      },
+      {
+        "key": "model",
+        "type": "string",
+        "default": "qwen2.5:14b"
+      }
+    ]
+  }
+}

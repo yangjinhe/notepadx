@@ -1,0 +1,17 @@
+[package]
+name = "npx-plugin-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Plugin manifest, permission model and host bridge protocol for NotepadX"
+
+[dependencies]
+async-trait.workspace = true
+npx-core = { path = "../npx-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
