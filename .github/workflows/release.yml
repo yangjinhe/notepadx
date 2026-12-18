@@ -110,7 +110,19 @@ jobs:
           </dict>
           </plist>
           EOF
-          hdiutil create -volname "NotepadX" -srcfolder "$APP" -ov -format UDZO "dist/notepadx-${VERSION}-${PLATFORM}.dmg"
+          DMG="dist/notepadx-${VERSION}-${PLATFORM}.dmg"
+          # hdiutil 在虚拟化 macOS runner 上偶发 "Resource busy"，重试并更换卷名避免冲突。
+          for attempt in 1 2 3; do
+            rm -f "$DMG"
+            if hdiutil create -volname "NotepadX-${PLATFORM}" -srcfolder "$(pwd)/$APP" -ov -format UDZO "$DMG"; then
+              break
+            fi
+            if [[ "$attempt" == "3" ]]; then
+              echo "hdiutil create failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
           (cd build-stage && zip -r -q "../dist/notepadx-${VERSION}-${PLATFORM}.zip" NotepadX.app)
 
       - name: Package Windows zip
