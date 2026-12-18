@@ -68,7 +68,8 @@ gpui_kit::actions!(
         FindNextAction,
         ReplaceAllAction,
         ShowAboutAction,
-        QuitAction
+        QuitAction,
+        NoopAction
     ]
 );
 
@@ -78,6 +79,16 @@ gpui_kit::actions!(
 pub struct RunCommand {
     pub id: String,
 }
+
+/// 从“最近打开”菜单打开指定路径的 Action。
+#[derive(Clone, PartialEq, Eq, gpui_kit::Action, Deserialize)]
+#[action(namespace = notepadx, no_json)]
+pub struct OpenRecentFile {
+    pub path: String,
+}
+
+/// 最近打开文件列表最大保留数量。
+const MAX_RECENT_FILES: usize = 12;
 
 /// 对比标签页选择弹窗状态。
 struct CompareDialogState {
@@ -194,6 +205,8 @@ pub struct Workspace {
     external_open_urls: Arc<Mutex<Vec<String>>>,
     // 插件分组设置（持久化到 data_dir/settings.json）
     settings: Arc<Mutex<PluginSettingsMap>>,
+    // 最近打开文件列表（持久化到 data_dir/recent_files.json，最新在前）
+    recent_files: Vec<PathBuf>,
     // 弹窗状态
     compare_dialog: Option<CompareDialogState>,
     plugin_settings_dialog: Option<PluginSettingsDialog>,
@@ -285,9 +298,14 @@ impl Workspace {
             Err(err) => status = StatusMessage::warn(format!("会话恢复失败: {err}")),
         }
 
+        let mut opened_initial_paths = Vec::new();
         for path in &boot.initial_files {
             match documents.open(path) {
-                Ok(_) => {}
+                Ok(id) => {
+                    if let Some(opened) = documents.get(id).and_then(|doc| doc.path()) {
+                        opened_initial_paths.push(opened.to_path_buf());
+                    }
+                }
                 Err(err) => {
                     status = StatusMessage::error(format!("打开 {} 失败: {err}", path.display()))
                 }
@@ -395,6 +413,7 @@ impl Workspace {
             },
         );
 
+        let recent_files = load_recent_files(&boot.data_dir);
         let mut workspace = Self {
             documents,
             editors: HashMap::new(),
@@ -423,11 +442,15 @@ impl Workspace {
             autosave_epoch: 0,
             external_open_urls: boot.open_urls,
             settings,
+            recent_files,
             compare_dialog: None,
             plugin_settings_dialog: None,
             pending_tab_close: None,
         };
         workspace.ensure_active_editor(window, cx);
+        for path in &opened_initial_paths {
+            workspace.record_recent_file(path, cx);
+        }
         if !initial_open_urls.is_empty() {
             workspace.open_urls(&initial_open_urls, cx);
         }
@@ -437,7 +460,50 @@ impl Workspace {
 
     /// 刷新系统原生菜单（macOS 顶部菜单栏）以包含最新插件命令。
     fn refresh_native_menus(&self, cx: &mut Context<Self>) {
-        cx.set_menus(menus::native_menus(&self.plugins.plugins()));
+        cx.set_menus(menus::native_menus(
+            &self.plugins.plugins(),
+            &self.recent_files,
+        ));
+    }
+
+    /// 把路径加入最近打开列表（去重并前移），持久化后刷新原生菜单。
+    fn record_recent_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        push_recent_file(&mut self.recent_files, path);
+        if let Err(err) = self.persist_recent_files() {
+            eprintln!("[notepadx] 最近文件保存失败: {err}");
+        }
+        self.refresh_native_menus(cx);
+    }
+
+    /// 持久化最近打开文件列表。
+    fn persist_recent_files(&self) -> Result<(), String> {
+        save_recent_files(&self.data_dir, &self.recent_files)
+    }
+
+    /// 清除全部最近打开记录。
+    fn clear_recent_files(&mut self, cx: &mut Context<Self>) {
+        self.recent_files.clear();
+        match self.persist_recent_files() {
+            Ok(()) => self.status = StatusMessage::success("已清除最近打开记录"),
+            Err(err) => self.status = StatusMessage::error(format!("清除最近记录失败: {err}")),
+        }
+        self.refresh_native_menus(cx);
+        cx.notify();
+    }
+
+    /// 打开最近文件；路径已不存在时给出提示并从列表移除。
+    fn open_recent_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.is_file() {
+            self.status = StatusMessage::error(format!("最近文件不存在: {}", path.display()));
+            self.recent_files.retain(|item| item != &path);
+            if let Err(err) = self.persist_recent_files() {
+                eprintln!("[notepadx] 最近文件保存失败: {err}");
+            }
+            self.refresh_native_menus(cx);
+            cx.notify();
+            return;
+        }
+        self.open_file_path(path, None, cx);
     }
 
     /// 启动后台桥接接收任务；必须在视图插入窗口后调用一次（由 `npx-app` 负责）。
@@ -696,6 +762,13 @@ impl Workspace {
         match result {
             Some(Ok(())) => {
                 self.status = StatusMessage::success(format!("已另存为 {}", path.display()));
+                let saved_path = self
+                    .documents
+                    .get(id)
+                    .and_then(|doc| doc.path())
+                    .map(Path::to_path_buf)
+                    .unwrap_or(path);
+                self.record_recent_file(&saved_path, cx);
                 self.schedule_autosave(cx);
                 if close_after {
                     self.force_close_tab(id, cx);
@@ -737,6 +810,13 @@ impl Workspace {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
                 self.status = StatusMessage::success(format!("已打开 {name}"));
+                let opened_path = self
+                    .documents
+                    .get(id)
+                    .and_then(|doc| doc.path())
+                    .map(Path::to_path_buf)
+                    .unwrap_or(path);
+                self.record_recent_file(&opened_path, cx);
                 self.schedule_autosave(cx);
             }
             Err(err) => {
@@ -1517,6 +1597,7 @@ impl Workspace {
                 }
             }
             "file.open" => self.open_file_dialog(cx),
+            "file.clear_recent" => self.clear_recent_files(cx),
             "file.save" => {
                 if let Some(window) = window.as_deref_mut() {
                     self.save_active(window, cx);
@@ -1978,6 +2059,15 @@ impl Workspace {
         self.execute_command_by_id(&id, Some(window), cx);
     }
 
+    fn on_open_recent_file(
+        &mut self,
+        action: &OpenRecentFile,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_recent_file(PathBuf::from(&action.path), cx);
+    }
+
     fn on_quit(&mut self, _: &QuitAction, _window: &mut Window, cx: &mut Context<Self>) {
         cx.quit();
     }
@@ -2040,7 +2130,7 @@ impl Workspace {
         let specs = if cfg!(target_os = "macos") {
             Vec::new()
         } else {
-            menus::menu_specs(&self.plugins.plugins())
+            menus::menu_specs(&self.plugins.plugins(), &self.recent_files)
         };
         let has_menu_buttons = !specs.is_empty();
         let menu_buttons: Vec<AnyElement> = specs
@@ -3329,6 +3419,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_replace_all))
             .on_action(cx.listener(Self::on_show_about))
             .on_action(cx.listener(Self::on_run_command))
+            .on_action(cx.listener(Self::on_open_recent_file))
             .on_action(cx.listener(Self::on_quit))
             .child(self.render_title_bar(cx))
             .child(
@@ -3534,6 +3625,35 @@ fn syntax_from_label(label: &str) -> SyntaxId {
     }
 }
 
+/// 最近打开记录文件路径。
+fn recent_files_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("recent_files.json")
+}
+
+/// 读取最近打开记录；文件不存在或损坏时回退空列表。
+fn load_recent_files(data_dir: &Path) -> Vec<PathBuf> {
+    let Ok(bytes) = std::fs::read(recent_files_path(data_dir)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = serde_json::from_slice(&bytes).unwrap_or_default();
+    files.truncate(MAX_RECENT_FILES);
+    files
+}
+
+/// 原子写入最近打开记录。
+fn save_recent_files(data_dir: &Path, files: &[PathBuf]) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(files).map_err(|err| err.to_string())?;
+    write_atomic(&recent_files_path(data_dir), &bytes).map_err(|err| err.to_string())
+}
+
+/// 把路径插入最近列表头部：规范化路径、去重并截断到上限。
+fn push_recent_file(list: &mut Vec<PathBuf>, path: &Path) {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    list.retain(|item| item != &canonical);
+    list.insert(0, canonical);
+    list.truncate(MAX_RECENT_FILES);
+}
+
 /// 将平台“打开方式”回调传入的 file:// URL 或普通路径解析为本地路径。
 fn file_url_to_path(raw: &str) -> Option<PathBuf> {
     let raw = raw.trim();
@@ -3694,5 +3814,31 @@ mod tests {
         );
         std::fs::write(dir.path().join("settings.json"), b"{broken").unwrap();
         assert!(load_plugin_settings(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn recent_files_dedupe_truncate_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut list = Vec::new();
+        for idx in 0..(MAX_RECENT_FILES + 3) {
+            let path = dir.path().join(format!("file-{idx}.txt"));
+            std::fs::write(&path, "x").unwrap();
+            push_recent_file(&mut list, &path);
+        }
+        assert_eq!(list.len(), MAX_RECENT_FILES);
+        assert!(list[0].ends_with("file-14.txt"));
+
+        // 再次打开旧文件应去重并移动到最前。
+        let old = dir.path().join("file-7.txt");
+        push_recent_file(&mut list, &old);
+        assert_eq!(list.len(), MAX_RECENT_FILES);
+        assert!(list[0].ends_with("file-7.txt"));
+        assert_eq!(list.iter().filter(|p| p.ends_with("file-7.txt")).count(), 1);
+
+        save_recent_files(dir.path(), &list).unwrap();
+        assert_eq!(load_recent_files(dir.path()), list);
+
+        std::fs::write(recent_files_path(dir.path()), b"{broken").unwrap();
+        assert!(load_recent_files(dir.path()).is_empty());
     }
 }

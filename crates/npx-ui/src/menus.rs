@@ -1,15 +1,17 @@
 //! 应用菜单定义：同一份菜单规格同时生成 GPUI 原生菜单（macOS 顶部菜单栏）
 //! 与窗口内 DropdownMenu（Windows/Linux 菜单栏）。
 
+use std::path::{Path, PathBuf};
+
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{Context, Menu, MenuItem, SharedString, Window};
 use npx_plugin_api::PluginManifest;
 
 use crate::workspace::{
-    CloseTabAction, CompareTabsAction, FindNextAction, NewTabAction, OpenFileAction, QuitAction,
-    ReloadPluginsAction, ReplaceAllAction, RunCommand, SaveFileAction, SaveFileAsAction,
-    ShowAboutAction, ToggleFindAction, ToggleMarkdownPreviewAction, TogglePaletteAction,
-    ToggleSidebarAction,
+    CloseTabAction, CompareTabsAction, FindNextAction, NewTabAction, NoopAction, OpenFileAction,
+    OpenRecentFile, QuitAction, ReloadPluginsAction, ReplaceAllAction, RunCommand, SaveFileAction,
+    SaveFileAsAction, ShowAboutAction, ToggleFindAction, ToggleMarkdownPreviewAction,
+    TogglePaletteAction, ToggleSidebarAction,
 };
 
 /// 菜单项触发的动作（用于生成 GPUI Action）。
@@ -30,6 +32,10 @@ pub enum MenuAction {
     ReplaceAll,
     Quit,
     ShowAbout,
+    /// 打开最近文件列表中的某个路径。
+    OpenRecent(PathBuf),
+    /// 空菜单占位项：点击不执行任何操作。
+    Noop,
     /// 执行命令注册表中的命令 ID（编码、工具、插件命令等）。
     RunCommand(String),
 }
@@ -53,6 +59,10 @@ impl MenuAction {
             MenuAction::ReplaceAll => Box::new(ReplaceAllAction),
             MenuAction::Quit => Box::new(QuitAction),
             MenuAction::ShowAbout => Box::new(ShowAboutAction),
+            MenuAction::OpenRecent(path) => Box::new(OpenRecentFile {
+                path: path.to_string_lossy().into_owned(),
+            }),
+            MenuAction::Noop => Box::new(NoopAction),
             MenuAction::RunCommand(id) => Box::new(RunCommand { id: id.clone() }),
         }
     }
@@ -124,8 +134,48 @@ pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
     ("syntax.ini", "INI"),
 ];
 
-/// 根据当前已加载插件动态生成菜单规格：每个插件一个子菜单，命令与“设置...”归入各自分组。
-pub fn menu_specs(plugins: &[PluginManifest]) -> Vec<MenuSpec> {
+/// 最近文件在菜单中的显示文本：保留路径尾部（含文件名），过长时从左侧截断。
+fn recent_file_label(path: &Path) -> String {
+    let raw = path.display().to_string();
+    // Windows canonicalize 会带上 `\\?\` 前缀，菜单展示时去掉更易读。
+    #[cfg(windows)]
+    let text = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string();
+    #[cfg(not(windows))]
+    let text = raw;
+    const MAX_CHARS: usize = 72;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= MAX_CHARS {
+        text
+    } else {
+        let tail: String = chars[chars.len() - (MAX_CHARS - 1)..].iter().collect();
+        format!("…{tail}")
+    }
+}
+
+/// 构造“最近打开”子菜单条目。
+fn recent_file_entries(recent_files: &[PathBuf]) -> Vec<MenuEntry> {
+    if recent_files.is_empty() {
+        return vec![item("（暂无最近文件）", MenuAction::Noop)];
+    }
+    let mut entries: Vec<MenuEntry> = recent_files
+        .iter()
+        .map(|path| {
+            item(
+                recent_file_label(path),
+                MenuAction::OpenRecent(path.clone()),
+            )
+        })
+        .collect();
+    entries.push(MenuEntry::Separator);
+    entries.push(item(
+        "清除最近打开记录",
+        MenuAction::RunCommand("file.clear_recent".into()),
+    ));
+    entries
+}
+
+/// 根据当前已加载插件与最近文件动态生成菜单规格：每个插件一个子菜单，命令与“设置...”归入各自分组。
+pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<MenuSpec> {
     let mut plugin_entries = vec![
         item("重载插件", MenuAction::ReloadPlugins),
         MenuEntry::Separator,
@@ -159,6 +209,7 @@ pub fn menu_specs(plugins: &[PluginManifest]) -> Vec<MenuSpec> {
             entries: vec![
                 item("新建", MenuAction::NewTab),
                 item("打开...", MenuAction::OpenFile),
+                submenu("最近打开", recent_file_entries(recent_files)),
                 MenuEntry::Separator,
                 item("保存", MenuAction::SaveFile),
                 item("另存为...", MenuAction::SaveFileAs),
@@ -287,8 +338,8 @@ fn entry_to_native(entry: MenuEntry) -> MenuItem {
 }
 
 /// 构造 macOS 原生应用菜单（其余平台调用 set_menus 也会被安全接受）。
-pub fn native_menus(plugins: &[PluginManifest]) -> Vec<Menu> {
-    let specs = menu_specs(plugins);
+pub fn native_menus(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<Menu> {
+    let specs = menu_specs(plugins, recent_files);
     #[allow(unused_mut)]
     let mut menus: Vec<Menu> = specs
         .into_iter()
@@ -360,7 +411,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let specs = menu_specs(&[manifest]);
+        let specs = menu_specs(&[manifest], &[]);
         let plugins = specs.iter().find(|spec| spec.label == "插件").unwrap();
         let MenuEntry::Submenu { label, entries } = plugins
             .entries
@@ -380,6 +431,51 @@ mod tests {
             entry,
             MenuEntry::Item { label, action }
                 if label == "设置..." && *action == MenuAction::RunCommand("plugin.settings.demo".into())
+        )));
+    }
+    #[test]
+    fn file_menu_shows_recent_files_and_empty_state() {
+        let files = vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.rs")];
+        let specs = menu_specs(&[], &files);
+        let file = specs.iter().find(|spec| spec.label == "文件").unwrap();
+        let MenuEntry::Submenu { label, entries } = file
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, MenuEntry::Submenu { label, .. } if label == "最近打开"))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(label, "最近打开");
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { label, action }
+                if label.ends_with("a.txt")
+                    && *action == MenuAction::OpenRecent(PathBuf::from("/tmp/a.txt"))
+        )));
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { label, action }
+                if label == "清除最近打开记录"
+                    && *action == MenuAction::RunCommand("file.clear_recent".into())
+        )));
+
+        let empty_specs = menu_specs(&[], &[]);
+        let empty_file = empty_specs
+            .iter()
+            .find(|spec| spec.label == "文件")
+            .unwrap();
+        let MenuEntry::Submenu { entries, .. } = empty_file
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, MenuEntry::Submenu { label, .. } if label == "最近打开"))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { label, action } if label.contains("暂无") && *action == MenuAction::Noop
         )));
     }
 }

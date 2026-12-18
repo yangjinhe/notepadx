@@ -53,6 +53,7 @@ impl CommandRegistry {
         let builtins = [
             ("file.new", "新建标签页", "File", Some("ctrl-n")),
             ("file.open", "打开文件...", "File", Some("ctrl-o")),
+            ("file.clear_recent", "清除最近打开记录", "File", None),
             ("file.save", "保存", "File", Some("ctrl-s")),
             ("file.save_as", "另存为...", "File", Some("ctrl-shift-s")),
             ("tab.close", "关闭标签页", "File", Some("ctrl-w")),
