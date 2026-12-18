@@ -321,6 +321,12 @@ pub struct SettingContribution {
     pub kind: String,
     #[serde(default)]
     pub default: serde_json::Value,
+    /// 在插件设置弹窗中展示的可读名称；缺省回退为 key。
+    #[serde(default)]
+    pub label: Option<String>,
+    /// 可选说明文字。
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// manifest 中的贡献声明。

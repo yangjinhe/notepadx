@@ -21,6 +21,7 @@ use gpui_kit::{
     ExternalPaths, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
     PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
+use npx_core::document::write_atomic;
 use npx_core::{
     diff_texts, encoding_by_name, format_json, sort_lines, CommandRegistry, CommandSource,
     CursorState, DocumentId, DocumentStore, LineEnding, SessionStore, SortOptions, SyntaxId,
@@ -34,7 +35,7 @@ use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use url::Url;
 
-use crate::bridge::{BridgeRequest, UiHostBridge};
+use crate::bridge::{BridgeRequest, PluginSettingsMap, UiHostBridge};
 use crate::builtins::BUILTIN_PLUGINS;
 use crate::command_palette::CommandPaletteState;
 use crate::diff_view::{render_diff_rows, stats_text, SideBySideDiffView};
@@ -72,6 +73,39 @@ gpui_kit::actions!(
 #[action(namespace = notepadx, no_json)]
 pub struct RunCommand {
     pub id: String,
+}
+
+/// 对比标签页选择弹窗状态。
+struct CompareDialogState {
+    left: DocumentId,
+    right: DocumentId,
+}
+
+/// 插件设置弹窗中的单个字段。
+struct SettingFieldState {
+    key: String,
+    label: String,
+    description: Option<String>,
+    kind: String,
+    input: Option<Entity<InputState>>,
+    bool_value: bool,
+}
+
+/// 渲染插件设置表单时使用的字段快照，避免在渲染循环中借用 self。
+type SettingsFieldSnapshot = (
+    usize,
+    String,
+    String,
+    Option<String>,
+    Option<Entity<InputState>>,
+    bool,
+);
+
+/// 插件设置弹窗状态。
+struct PluginSettingsDialog {
+    plugin_id: String,
+    plugin_name: String,
+    fields: Vec<SettingFieldState>,
 }
 
 /// 应用启动参数，由 `npx-app` 根据命令行与便携模式探测结果构造。
@@ -148,6 +182,11 @@ pub struct Workspace {
     autosave_epoch: u64,
     // 外部“打开方式”传入的文件 URL 队列
     external_open_urls: Arc<Mutex<Vec<String>>>,
+    // 插件分组设置（持久化到 data_dir/settings.json）
+    settings: Arc<Mutex<PluginSettingsMap>>,
+    // 弹窗状态
+    compare_dialog: Option<CompareDialogState>,
+    plugin_settings_dialog: Option<PluginSettingsDialog>,
 }
 
 impl Workspace {
@@ -164,8 +203,9 @@ impl Workspace {
         );
         let (request_tx, bridge_rx) = tokio::sync::mpsc::unbounded_channel();
         let plugin_config = RuntimeConfig::default();
+        let settings = Arc::new(Mutex::new(load_plugin_settings(&boot.data_dir)));
         let bridge: Arc<dyn HostBridge> =
-            match UiHostBridge::new(request_tx.clone(), plugin_config.clone()) {
+            match UiHostBridge::new(request_tx.clone(), plugin_config.clone(), settings.clone()) {
                 Ok(bridge) => Arc::new(bridge),
                 Err(err) => {
                     // 极端情况下 HTTP 客户端初始化失败也不阻塞编辑器启动：包装一个仅返回错误的桥。
@@ -371,6 +411,9 @@ impl Workspace {
             pending_requests: VecDeque::new(),
             autosave_epoch: 0,
             external_open_urls: boot.open_urls,
+            settings,
+            compare_dialog: None,
+            plugin_settings_dialog: None,
         };
         workspace.ensure_active_editor(window, cx);
         if !initial_open_urls.is_empty() {
@@ -382,8 +425,7 @@ impl Workspace {
 
     /// 刷新系统原生菜单（macOS 顶部菜单栏）以包含最新插件命令。
     fn refresh_native_menus(&self, cx: &mut Context<Self>) {
-        let plugin_commands = self.plugins.command_descriptors();
-        cx.set_menus(menus::native_menus(&plugin_commands));
+        cx.set_menus(menus::native_menus(&self.plugins.plugins()));
     }
 
     /// 启动后台桥接接收任务；必须在视图插入窗口后调用一次（由 `npx-app` 负责）。
@@ -506,6 +548,8 @@ impl Workspace {
         self.pending_prompt.is_some()
             || self.pending_pick.is_some()
             || self.pending_diff.is_some()
+            || self.compare_dialog.is_some()
+            || self.plugin_settings_dialog.is_some()
             || self.palette.visible
     }
 
@@ -801,6 +845,7 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 打开对比选择弹窗，让用户选择左右两侧要对比的标签页。
     fn compare_tabs(&mut self, cx: &mut Context<Self>) {
         let order = self.documents.order().to_vec();
         if order.len() < 2 {
@@ -809,10 +854,22 @@ impl Workspace {
             return;
         }
         let active = self.documents.active_id().unwrap_or(order[0]);
-        let active_idx = order.iter().position(|id| *id == active).unwrap_or(0);
-        let other_id = order[if active_idx == 0 { 1 } else { 0 }];
-        let left = self.documents.get(order[0]).cloned();
-        let right = self.documents.get(other_id).cloned();
+        let other = order
+            .iter()
+            .copied()
+            .find(|id| *id != active)
+            .unwrap_or(order[0]);
+        self.compare_dialog = Some(CompareDialogState {
+            left: active,
+            right: other,
+        });
+        cx.notify();
+    }
+
+    /// 按用户选择生成并排 Diff 视图。
+    fn apply_compare(&mut self, left_id: DocumentId, right_id: DocumentId, cx: &mut Context<Self>) {
+        let left = self.documents.get(left_id).cloned();
+        let right = self.documents.get(right_id).cloned();
         if let (Some(a), Some(b)) = (left, right) {
             self.side_by_side_diff = Some(SideBySideDiffView::new(
                 a.title().to_string(),
@@ -821,8 +878,150 @@ impl Workspace {
                 b.content(),
             ));
             self.show_markdown_preview = false;
+            self.status = StatusMessage::info(format!("正在对比: {} ↔ {}", a.title(), b.title()));
+            cx.notify();
+        } else {
+            self.status = StatusMessage::error("选择的标签页已不存在");
             cx.notify();
         }
+    }
+
+    /// 调起插件设置弹窗，按 manifest.settings 生成表单字段。
+    fn open_plugin_settings(
+        &mut self,
+        plugin_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(manifest) = self
+            .plugins
+            .plugins()
+            .into_iter()
+            .find(|manifest| manifest.id == plugin_id)
+        else {
+            self.status = StatusMessage::error(format!("未找到插件: {plugin_id}"));
+            cx.notify();
+            return;
+        };
+        let stored = self
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut fields = Vec::new();
+        for setting in &manifest.contributes.settings {
+            let current = stored
+                .get(&setting.key)
+                .cloned()
+                .unwrap_or_else(|| setting.default.clone());
+            let label = setting.label.clone().unwrap_or_else(|| setting.key.clone());
+            let kind = setting.kind.clone();
+            let is_bool = kind == "boolean" || current.is_boolean();
+            if is_bool {
+                fields.push(SettingFieldState {
+                    key: setting.key.clone(),
+                    label,
+                    description: setting.description.clone(),
+                    kind: "boolean".into(),
+                    input: None,
+                    bool_value: current.as_bool().unwrap_or(false),
+                });
+            } else {
+                let text = match &current {
+                    serde_json::Value::String(value) => value.clone(),
+                    other => other.to_string(),
+                };
+                let secret = kind == "secret";
+                let input = cx.new(|cx| {
+                    let state = InputState::new(window, cx).default_value(text);
+                    if secret {
+                        state.masked(true)
+                    } else {
+                        state
+                    }
+                });
+                fields.push(SettingFieldState {
+                    key: setting.key.clone(),
+                    label,
+                    description: setting.description.clone(),
+                    kind,
+                    input: Some(input),
+                    bool_value: false,
+                });
+            }
+        }
+        self.plugin_settings_dialog = Some(PluginSettingsDialog {
+            plugin_id: manifest.id.clone(),
+            plugin_name: manifest.name.clone(),
+            fields,
+        });
+        cx.notify();
+    }
+
+    /// 保存插件设置：校验字段类型、更新内存映射并原子写入 settings.json。
+    fn save_plugin_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.plugin_settings_dialog.take() else {
+            return;
+        };
+        let mut values = HashMap::new();
+        for field in &dialog.fields {
+            let value = if field.kind == "boolean" || field.input.is_none() {
+                serde_json::Value::Bool(field.bool_value)
+            } else {
+                let text = field
+                    .input
+                    .as_ref()
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_default();
+                match field.kind.as_str() {
+                    "number" | "integer" => {
+                        let trimmed = text.trim();
+                        if let Ok(int_value) = trimmed.parse::<i64>() {
+                            serde_json::json!(int_value)
+                        } else if let Ok(float_value) = trimmed.parse::<f64>() {
+                            serde_json::json!(float_value)
+                        } else {
+                            self.status =
+                                StatusMessage::error(format!("设置项 `{}` 需要是数字", field.key));
+                            self.plugin_settings_dialog = Some(dialog);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    _ => serde_json::Value::String(text),
+                }
+            };
+            values.insert(field.key.clone(), value);
+        }
+        {
+            let mut guard = self
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(dialog.plugin_id.clone(), values);
+        }
+        match self.persist_plugin_settings() {
+            Ok(()) => {
+                self.status =
+                    StatusMessage::success(format!("已保存 {} 的设置", dialog.plugin_name));
+            }
+            Err(err) => {
+                self.status = StatusMessage::error(format!("保存插件设置失败: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn persist_plugin_settings(&self) -> Result<(), String> {
+        let map = self
+            .settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let bytes = serde_json::to_vec_pretty(&map).map_err(|e| e.to_string())?;
+        write_atomic(&self.data_dir.join("settings.json"), &bytes).map_err(|e| e.to_string())
     }
 
     fn cycle_line_ending(&mut self, cx: &mut Context<Self>) {
@@ -1177,6 +1376,16 @@ impl Workspace {
             .unwrap_or(CommandSource::Builtin);
         if let CommandSource::Plugin { plugin_id } = source {
             self.run_plugin_command(&plugin_id, id, cx);
+            return;
+        }
+        if let Some(plugin_id) = id.strip_prefix("plugin.settings.") {
+            if let Some(window) = window.as_deref_mut() {
+                let plugin_id = plugin_id.to_string();
+                self.open_plugin_settings(&plugin_id, window, cx);
+            } else {
+                self.status = StatusMessage::warn("请从插件菜单打开设置");
+                cx.notify();
+            }
             return;
         }
         if let Some(key) = id.strip_prefix("syntax.") {
@@ -1720,7 +1929,7 @@ impl Workspace {
         let specs = if cfg!(target_os = "macos") {
             Vec::new()
         } else {
-            menus::menu_specs(&self.plugins.command_descriptors())
+            menus::menu_specs(&self.plugins.plugins())
         };
         let has_menu_buttons = !specs.is_empty();
         let menu_buttons: Vec<AnyElement> = specs
@@ -2149,15 +2358,29 @@ impl Workspace {
                         .text_sm(),
                     )
                     .child(
-                        Button::new("close-diff")
-                            .ghost()
-                            .compact()
-                            .icon(IconName::X)
-                            .tooltip("关闭对比")
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.side_by_side_diff = None;
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("reselect-diff")
+                                    .ghost()
+                                    .compact()
+                                    .label("重新选择")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.compare_tabs(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-diff")
+                                    .ghost()
+                                    .compact()
+                                    .icon(IconName::X)
+                                    .tooltip("关闭对比")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.side_by_side_diff = None;
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -2264,6 +2487,278 @@ impl Workspace {
                 .border_color(cx.theme().border)
                 .shadow_lg()
         };
+
+        if let Some(dialog) = &self.compare_dialog {
+            let left_sel = dialog.left;
+            let right_sel = dialog.right;
+            let docs: Vec<(DocumentId, String)> = self
+                .documents
+                .iter()
+                .map(|doc| {
+                    (
+                        doc.id(),
+                        format!("{}{}", doc.title(), if doc.is_dirty() { " ●" } else { "" }),
+                    )
+                })
+                .collect();
+            let mut left_col = v_flex().w_full().gap(px(2.));
+            let mut right_col = v_flex().w_full().gap(px(2.));
+            for (id, label) in &docs {
+                let id_copy = *id;
+                let left_selected = id_copy == left_sel;
+                left_col = left_col.child(
+                    h_flex()
+                        .id(format!("cmp-left-{}", id_copy.0))
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(6.))
+                        .when(left_selected, |this| this.bg(cx.theme().list_active))
+                        .child(Label::new(label.clone()).text_sm())
+                        .when(left_selected, |this| {
+                            this.child(
+                                Label::new("左侧")
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            if let Some(dialog) = this.compare_dialog.as_mut() {
+                                if dialog.right == id_copy && dialog.left != id_copy {
+                                    dialog.right = dialog.left;
+                                }
+                                dialog.left = id_copy;
+                                cx.notify();
+                            }
+                        })),
+                );
+                let right_selected = id_copy == right_sel;
+                right_col = right_col.child(
+                    h_flex()
+                        .id(format!("cmp-right-{}", id_copy.0))
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(6.))
+                        .when(right_selected, |this| this.bg(cx.theme().list_active))
+                        .child(Label::new(label.clone()).text_sm())
+                        .when(right_selected, |this| {
+                            this.child(
+                                Label::new("右侧")
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            if let Some(dialog) = this.compare_dialog.as_mut() {
+                                if dialog.left == id_copy && dialog.right != id_copy {
+                                    dialog.left = dialog.right;
+                                }
+                                dialog.right = id_copy;
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            let panel = modal_panel(cx, 720.)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(Label::new("选择要对比的标签页").text_lg())
+                        .child(
+                            Button::new("cmp-close")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::X)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.compare_dialog = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_4()
+                        .items_start()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap_1()
+                                .child(
+                                    Label::new("左侧")
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .id("cmp-left-list")
+                                        .w_full()
+                                        .max_h(px(300.))
+                                        .overflow_y_scroll()
+                                        .child(left_col),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap_1()
+                                .child(
+                                    Label::new("右侧")
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .id("cmp-right-list")
+                                        .w_full()
+                                        .max_h(px(300.))
+                                        .overflow_y_scroll()
+                                        .child(right_col),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(Button::new("cmp-swap").ghost().label("交换左右").on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                if let Some(dialog) = this.compare_dialog.as_mut() {
+                                    std::mem::swap(&mut dialog.left, &mut dialog.right);
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(Button::new("cmp-cancel").ghost().label("取消").on_click(
+                                    cx.listener(|this, _, _window, cx| {
+                                        this.compare_dialog = None;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    Button::new("cmp-start")
+                                        .primary()
+                                        .label("开始对比")
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            if let Some(dialog) = this.compare_dialog.take() {
+                                                this.apply_compare(dialog.left, dialog.right, cx);
+                                            }
+                                        })),
+                                ),
+                        ),
+                );
+            layers.push(backdrop().child(panel).into_any_element());
+        }
+
+        if let Some(dialog) = &self.plugin_settings_dialog {
+            let plugin_name = dialog.plugin_name.clone();
+            let fields: Vec<SettingsFieldSnapshot> = dialog
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(idx, field)| {
+                    (
+                        idx,
+                        field.key.clone(),
+                        field.label.clone(),
+                        field.description.clone(),
+                        field.input.clone(),
+                        field.bool_value,
+                    )
+                })
+                .collect();
+            let mut panel = modal_panel(cx, 580.).child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(Label::new(format!("{plugin_name} 设置")).text_lg())
+                    .child(
+                        Button::new("plugin-settings-close")
+                            .ghost()
+                            .compact()
+                            .icon(IconName::X)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.plugin_settings_dialog = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+            if fields.is_empty() {
+                panel = panel.child(
+                    Label::new("此插件没有可配置项")
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                );
+            }
+            for (idx, key, label, description, input, bool_value) in fields {
+                let mut field_ui = v_flex().w_full().gap_1().child(Label::new(label).text_sm());
+                if let Some(description) = description {
+                    if !description.is_empty() {
+                        field_ui = field_ui.child(
+                            Label::new(description)
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        );
+                    }
+                }
+                if let Some(input) = input {
+                    field_ui = field_ui.child(Input::new(&input).w_full());
+                } else {
+                    field_ui = field_ui.child(
+                        Checkbox::new(format!("setting-bool-{key}"))
+                            .label("启用")
+                            .checked(bool_value)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(dialog) = this.plugin_settings_dialog.as_mut() {
+                                    if let Some(field) = dialog.fields.get_mut(idx) {
+                                        field.bool_value = *checked;
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                panel = panel.child(field_ui);
+            }
+            panel = panel.child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("plugin-settings-cancel")
+                            .ghost()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.plugin_settings_dialog = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("plugin-settings-save")
+                            .primary()
+                            .label("保存")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.save_plugin_settings(cx);
+                            })),
+                    ),
+            );
+            layers.push(backdrop().child(panel).into_any_element());
+        }
 
         if let Some(pending) = &self.pending_prompt {
             let title = pending.options.title.clone();
@@ -2842,6 +3337,15 @@ fn file_url_to_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
+/// 从 data_dir/settings.json 加载插件设置；不存在或损坏时回退空映射。
+fn load_plugin_settings(data_dir: &Path) -> PluginSettingsMap {
+    let path = data_dir.join("settings.json");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return HashMap::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -2943,5 +3447,41 @@ mod tests {
         assert_eq!(display_category("Language"), "语言");
         assert_eq!(display_category("file"), "文件");
         assert_eq!(display_category("custom"), "custom");
+    }
+
+    #[test]
+    fn parses_file_urls_and_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a b.txt");
+        let url = format!("file://{}", path.display().to_string().replace(' ', "%20"));
+        assert_eq!(file_url_to_path(&url), Some(path.clone()));
+        assert_eq!(
+            file_url_to_path("/tmp/plain.txt"),
+            Some(PathBuf::from("/tmp/plain.txt"))
+        );
+        assert_eq!(file_url_to_path("   "), None);
+    }
+
+    #[test]
+    fn loads_plugin_settings_and_tolerates_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = serde_json::json!({
+            "ai-transform": { "model": "qwen2.5:14b", "baseUrl": "http://localhost:11434/v1" }
+        });
+        std::fs::write(
+            dir.path().join("settings.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_plugin_settings(dir.path());
+        assert_eq!(
+            loaded
+                .get("ai-transform")
+                .and_then(|m| m.get("model"))
+                .and_then(|v| v.as_str()),
+            Some("qwen2.5:14b")
+        );
+        std::fs::write(dir.path().join("settings.json"), b"{broken").unwrap();
+        assert!(load_plugin_settings(dir.path()).is_empty());
     }
 }

@@ -28,16 +28,22 @@
     "settings": [
       {
         "key": "baseUrl",
+        "label": "服务地址 (Base URL)",
+        "description": "OpenAI 兼容接口地址，例如 http://localhost:11434/v1",
         "type": "string",
         "default": "http://localhost:11434/v1"
       },
       {
         "key": "apiKey",
+        "label": "API Key",
+        "description": "本地 Ollama 可留空",
         "type": "secret",
         "default": ""
       },
       {
         "key": "model",
+        "label": "模型名称",
+        "description": "例如 qwen2.5:14b 或 gpt-4o-mini",
         "type": "string",
         "default": "qwen2.5:14b"
       }

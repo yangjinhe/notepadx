@@ -3,7 +3,7 @@
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{Context, Menu, MenuItem, SharedString, Window};
-use npx_core::CommandDescriptor;
+use npx_plugin_api::PluginManifest;
 
 use crate::workspace::{
     CloseTabAction, CompareTabsAction, FindNextAction, NewTabAction, OpenFileAction, QuitAction,
@@ -72,14 +72,28 @@ impl MenuAction {
 /// 菜单项定义。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuEntry {
-    Item { label: String, action: MenuAction },
+    Item {
+        label: String,
+        action: MenuAction,
+    },
     Separator,
+    Submenu {
+        label: String,
+        entries: Vec<MenuEntry>,
+    },
 }
 
 fn item(label: impl Into<String>, action: MenuAction) -> MenuEntry {
     MenuEntry::Item {
         label: label.into(),
         action,
+    }
+}
+
+fn submenu(label: impl Into<String>, entries: Vec<MenuEntry>) -> MenuEntry {
+    MenuEntry::Submenu {
+        label: label.into(),
+        entries,
     }
 }
 
@@ -90,20 +104,33 @@ pub struct MenuSpec {
     pub entries: Vec<MenuEntry>,
 }
 
-/// 根据当前插件命令动态生成菜单规格。
-pub fn menu_specs(plugin_commands: &[CommandDescriptor]) -> Vec<MenuSpec> {
+/// 根据当前已加载插件动态生成菜单规格：每个插件一个子菜单，命令与“设置...”归入各自分组。
+pub fn menu_specs(plugins: &[PluginManifest]) -> Vec<MenuSpec> {
     let mut plugin_entries = vec![
         item("重载插件", MenuAction::ReloadPlugins),
         MenuEntry::Separator,
     ];
-    for cmd in plugin_commands {
-        plugin_entries.push(item(
-            cmd.title.clone(),
-            MenuAction::RunCommand(cmd.id.clone()),
+    for manifest in plugins {
+        let mut entries: Vec<MenuEntry> = manifest
+            .contributes
+            .commands
+            .iter()
+            .map(|cmd| item(cmd.title.clone(), MenuAction::RunCommand(cmd.id.clone())))
+            .collect();
+        if !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(item(
+            "设置...",
+            MenuAction::RunCommand(format!("plugin.settings.{}", manifest.id)),
         ));
+        if entries.is_empty() {
+            entries.push(item("（无命令）", MenuAction::ReloadPlugins));
+        }
+        plugin_entries.push(submenu(manifest.name.clone(), entries));
     }
-    if plugin_commands.is_empty() {
-        plugin_entries.push(item("（暂无已加载插件命令）", MenuAction::ReloadPlugins));
+    if plugins.is_empty() {
+        plugin_entries.push(item("（暂无已加载插件）", MenuAction::ReloadPlugins));
     }
 
     vec![
@@ -244,21 +271,26 @@ pub fn menu_specs(plugin_commands: &[CommandDescriptor]) -> Vec<MenuSpec> {
     ]
 }
 
+/// 递归把菜单项定义转换为 gpui 原生 MenuItem。
+fn entry_to_native(entry: MenuEntry) -> MenuItem {
+    match entry {
+        MenuEntry::Item { label, action } => action.to_native_item(label),
+        MenuEntry::Separator => MenuItem::separator(),
+        MenuEntry::Submenu { label, entries } => {
+            let items: Vec<MenuItem> = entries.into_iter().map(entry_to_native).collect();
+            MenuItem::Submenu(Menu::new(label).items(items))
+        }
+    }
+}
+
 /// 构造 macOS 原生应用菜单（其余平台调用 set_menus 也会被安全接受）。
-pub fn native_menus(plugin_commands: &[CommandDescriptor]) -> Vec<Menu> {
-    let specs = menu_specs(plugin_commands);
+pub fn native_menus(plugins: &[PluginManifest]) -> Vec<Menu> {
+    let specs = menu_specs(plugins);
     #[allow(unused_mut)]
     let mut menus: Vec<Menu> = specs
         .into_iter()
         .map(|spec| {
-            let items: Vec<MenuItem> = spec
-                .entries
-                .into_iter()
-                .map(|entry| match entry {
-                    MenuEntry::Item { label, action } => action.to_native_item(label),
-                    MenuEntry::Separator => MenuItem::separator(),
-                })
-                .collect();
+            let items: Vec<MenuItem> = spec.entries.into_iter().map(entry_to_native).collect();
             Menu::new(spec.label).items(items)
         })
         .collect();
@@ -279,8 +311,8 @@ pub fn native_menus(plugin_commands: &[CommandDescriptor]) -> Vec<Menu> {
 pub fn apply_popup_menu(
     mut menu: PopupMenu,
     entries: &[MenuEntry],
-    _window: &mut Window,
-    _cx: &mut Context<PopupMenu>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     menu = menu.min_w(gpui_kit::px(220.));
     for entry in entries {
@@ -289,7 +321,62 @@ pub fn apply_popup_menu(
                 menu.item(PopupMenuItem::new(label.clone()).action(action.boxed()))
             }
             MenuEntry::Separator => menu.separator(),
+            MenuEntry::Submenu { label, entries } => {
+                let entries = entries.clone();
+                let submenu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                    apply_popup_menu(menu, &entries, window, cx)
+                });
+                menu.item(PopupMenuItem::submenu(label.clone(), submenu))
+            }
         };
     }
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_menu_groups_commands_and_settings() {
+        let manifest = PluginManifest::from_json_str(
+            r#"{
+                "id": "demo",
+                "name": "Demo Plugin",
+                "version": "0.1.0",
+                "entry": "index.js",
+                "contributes": {
+                    "commands": [
+                        { "id": "demo.one", "title": "Demo: One" },
+                        { "id": "demo.two", "title": "Demo: Two" }
+                    ],
+                    "settings": [
+                        { "key": "endpoint", "label": "Endpoint", "type": "string", "default": "" }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        let specs = menu_specs(&[manifest]);
+        let plugins = specs.iter().find(|spec| spec.label == "插件").unwrap();
+        let MenuEntry::Submenu { label, entries } = plugins
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, MenuEntry::Submenu { .. }))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(label, "Demo Plugin");
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { label, action }
+                if label == "Demo: One" && *action == MenuAction::RunCommand("demo.one".into())
+        )));
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { label, action }
+                if label == "设置..." && *action == MenuAction::RunCommand("plugin.settings.demo".into())
+        )));
+    }
 }

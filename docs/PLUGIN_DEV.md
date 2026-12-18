@@ -26,7 +26,13 @@
       { "id": "my.cmd", "title": "My: 执行命令", "shortcut": "ctrl-alt-m", "menu": ["tools"] }
     ],
     "settings": [
-      { "key": "endpoint", "type": "string", "default": "http://localhost:11434" }
+      {
+        "key": "endpoint",
+        "label": "服务地址",
+        "description": "OpenAI 兼容接口地址",
+        "type": "string",
+        "default": "http://localhost:11434"
+      }
     ]
   }
 }
@@ -62,7 +68,7 @@ globalThis.onCommand = async function (ctx) {
 - `ctx.ui.pick({ title, items })` -> `value | null`
 - `ctx.ui.toast(message, "info" | "success" | "warn" | "error")`
 - `ctx.http.fetch(url, { method, headers, body, timeoutMs })` -> `{ status, text }`
-- `ctx.settings.get(key)` —— 宿主未配置时回退 manifest 默认值
+- `ctx.settings.get(key)` —— 宿主未配置时回退 manifest 默认值；用户可在 `插件 → <插件名> → 设置...` 中修改，保存在 `<data_dir>/settings.json`
 
 ## 运行时护栏
 

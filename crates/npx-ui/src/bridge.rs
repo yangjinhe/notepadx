@@ -75,12 +75,15 @@ pub enum BridgeRequest {
     },
 }
 
+/// 按插件 ID 分组的持久化设置映射。
+pub type PluginSettingsMap = HashMap<String, HashMap<String, serde_json::Value>>;
+
 /// 实现 `HostBridge` 的 UI 侧桥接器，持有向主线程发送请求的通道。
 pub struct UiHostBridge {
     tx: UnboundedSender<BridgeRequest>,
     http: SafeHttpClient,
     config: RuntimeConfig,
-    settings: Arc<Mutex<HashMap<String, serde_json::Value>>>,
+    settings: Arc<Mutex<PluginSettingsMap>>,
 }
 
 impl UiHostBridge {
@@ -88,13 +91,14 @@ impl UiHostBridge {
     pub fn new(
         tx: UnboundedSender<BridgeRequest>,
         config: RuntimeConfig,
+        settings: Arc<Mutex<PluginSettingsMap>>,
     ) -> Result<Self, HostError> {
         let http = SafeHttpClient::new()?;
         Ok(Self {
             tx,
             http,
             config,
-            settings: Arc::new(Mutex::new(HashMap::new())),
+            settings,
         })
     }
 
@@ -228,14 +232,17 @@ impl HostBridge for UiHostBridge {
 
     async fn settings_get(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         key: &str,
     ) -> Result<Option<serde_json::Value>, HostError> {
         let guard = self
             .settings
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Ok(guard.get(key).cloned())
+        Ok(guard
+            .get(plugin_id)
+            .and_then(|plugin_settings| plugin_settings.get(key))
+            .cloned())
     }
 }
 
