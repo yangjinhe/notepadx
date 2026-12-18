@@ -312,7 +312,9 @@ mod tests {
             .find(|d| d.id() == file_id)
             .unwrap();
         assert_eq!(restored_file.content(), "修改后内容\n");
-        assert_eq!(restored_file.path(), Some(file_path.as_path()));
+        // DocumentStore::open 会 canonicalize 路径；macOS 的 /var 与 Windows 的 \\?\ 前缀差异需同样处理。
+        let canonical_file = std::fs::canonicalize(&file_path).unwrap();
+        assert_eq!(restored_file.path(), Some(canonical_file.as_path()));
         assert!(restored_file.is_dirty());
     }
 
