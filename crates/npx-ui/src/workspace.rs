@@ -5,13 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Editor, Input, InputEvent, InputState, Position};
+use gpui_kit::component::input::{Editor, GutterStyle, Input, InputEvent, InputState, Position};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, RopeExt as _, Sizable as _, TitleBar};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, RopeExt as _, Selectable as _, Sizable as _, TitleBar,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, relative, rgba, AnyElement, App, AppContext as _, Context, Entity,
@@ -27,6 +30,7 @@ use npx_plugin_api::{
     PromptOptions, RuntimeConfig, Selection, SideBySideDiffOptions, ToastLevel,
 };
 use npx_plugin_js::QuickJsPluginManager;
+use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::bridge::{BridgeRequest, UiHostBridge};
@@ -36,6 +40,7 @@ use crate::diff_view::{render_diff_rows, stats_text, SideBySideDiffView};
 use crate::editor_view::EditorSlot;
 use crate::find_bar::FindState;
 use crate::markdown_view::{extract_outline, outline_label, preview_element};
+use crate::menus;
 use crate::plugin_modal::{PendingDiffProposal, PendingPick, PendingPrompt, StatusMessage};
 
 gpui_kit::actions!(
@@ -54,9 +59,19 @@ gpui_kit::actions!(
         ReloadPluginsAction,
         NextTabAction,
         PrevTabAction,
+        FindNextAction,
+        ReplaceAllAction,
+        ShowAboutAction,
         QuitAction
     ]
 );
+
+/// 执行命令注册表中任意命令 ID 的通用 Action（用于菜单/编码/插件命令）。
+#[derive(Clone, PartialEq, Eq, gpui_kit::Action, Deserialize)]
+#[action(namespace = notepadx, no_json)]
+pub struct RunCommand {
+    pub id: String,
+}
 
 /// 应用启动参数，由 `npx-app` 根据命令行与便携模式探测结果构造。
 #[derive(Debug, Clone)]
@@ -94,6 +109,7 @@ pub struct Workspace {
     pending_diff: Option<PendingDiffProposal>,
     show_sidebar: bool,
     show_markdown_preview: bool,
+    show_about: bool,
     side_by_side_diff: Option<SideBySideDiffView>,
     status: StatusMessage,
     _subscriptions: Vec<Subscription>,
@@ -245,8 +261,8 @@ impl Workspace {
             KeyBinding::new("cmd-f", ToggleFindAction, Some("NotePadX")),
             KeyBinding::new("ctrl-shift-p", TogglePaletteAction, Some("NotePadX")),
             KeyBinding::new("cmd-shift-p", TogglePaletteAction, Some("NotePadX")),
-            KeyBinding::new("ctrl-b", ToggleSidebarAction, Some("NotePadX")),
-            KeyBinding::new("cmd-b", ToggleSidebarAction, Some("NotePadX")),
+            KeyBinding::new("ctrl-shift-b", ToggleSidebarAction, Some("NotePadX")),
+            KeyBinding::new("cmd-shift-b", ToggleSidebarAction, Some("NotePadX")),
             KeyBinding::new(
                 "ctrl-shift-m",
                 ToggleMarkdownPreviewAction,
@@ -255,6 +271,7 @@ impl Workspace {
             KeyBinding::new("ctrl-shift-d", CompareTabsAction, Some("NotePadX")),
             KeyBinding::new("ctrl-tab", NextTabAction, Some("NotePadX")),
             KeyBinding::new("ctrl-shift-tab", PrevTabAction, Some("NotePadX")),
+            KeyBinding::new("f3", FindNextAction, Some("NotePadX")),
         ]);
 
         let find = FindState::new(search_input, replace_input);
@@ -318,8 +335,9 @@ impl Workspace {
             pending_prompt: None,
             pending_pick: None,
             pending_diff: None,
-            show_sidebar: true,
+            show_sidebar: false,
             show_markdown_preview: false,
+            show_about: false,
             side_by_side_diff,
             status,
             _subscriptions: vec![prompt_sub, path_sub, palette_sub, search_sub],
@@ -332,7 +350,14 @@ impl Workspace {
             autosave_epoch: 0,
         };
         workspace.ensure_active_editor(window, cx);
+        workspace.refresh_native_menus(cx);
         workspace
+    }
+
+    /// 刷新系统原生菜单（macOS 顶部菜单栏）以包含最新插件命令。
+    fn refresh_native_menus(&self, cx: &mut Context<Self>) {
+        let plugin_commands = self.plugins.command_descriptors();
+        cx.set_menus(menus::native_menus(&plugin_commands));
     }
 
     /// 启动后台桥接接收任务；必须在视图插入窗口后调用一次（由 `npx-app` 负责）。
@@ -548,7 +573,11 @@ impl Workspace {
                         slot.state.update(cx, |state, cx| state.focus(window, cx));
                     }
                 }
-                self.status = StatusMessage::success(format!("已打开 {}", path.display()));
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.status = StatusMessage::success(format!("已打开 {name}"));
                 self.schedule_autosave(cx);
             }
             Err(err) => {
@@ -562,6 +591,10 @@ impl Workspace {
         let Some(id) = self.documents.active_id() else {
             return;
         };
+        self.close_tab_by_id(id, cx);
+    }
+
+    fn close_tab_by_id(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.documents.close(id);
         self.editors.remove(&id);
         if self.documents.is_empty() {
@@ -1040,6 +1073,12 @@ impl Workspace {
                 cx.notify();
             }
             "edit.line_ending" => self.cycle_line_ending(cx),
+            "edit.find_next" => {
+                if let Some(window) = window {
+                    self.find_next(window, cx);
+                }
+            }
+            "edit.replace_all" => self.replace_all_in_active(cx),
             "edit.eol_lf" => self.set_active_eol(LineEnding::Lf, cx),
             "edit.eol_crlf" => self.set_active_eol(LineEnding::CrLf, cx),
             "edit.eol_cr" => self.set_active_eol(LineEnding::Cr, cx),
@@ -1444,6 +1483,29 @@ impl Workspace {
         self.cycle_tab(false, window, cx);
     }
 
+    fn on_find_next(&mut self, _: &FindNextAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_next(window, cx);
+    }
+
+    fn on_replace_all(
+        &mut self,
+        _: &ReplaceAllAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_all_in_active(cx);
+    }
+
+    fn on_show_about(&mut self, _: &ShowAboutAction, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show_about = true;
+        cx.notify();
+    }
+
+    fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let id = action.id.clone();
+        self.execute_command_by_id(&id, Some(window), cx);
+    }
+
     fn on_quit(&mut self, _: &QuitAction, _window: &mut Window, cx: &mut Context<Self>) {
         cx.quit();
     }
@@ -1463,129 +1525,150 @@ impl Workspace {
                 .w_full()
                 .items_center()
                 .justify_between()
+                .px_2()
                 .child(
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(Label::new("NotePadX"))
+                        .child(IconName::FileText)
                         .child(
-                            Label::new(format!("— {active_title}"))
-                                .text_color(cx.theme().muted_foreground),
+                            Label::new("NotePadX")
+                                .text_sm()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                        )
+                        .child(div().w(px(1.)).h(px(14.)).bg(cx.theme().border))
+                        .child(
+                            Label::new(active_title)
+                                .text_sm()
+                                .text_color(cx.theme().foreground),
                         ),
                 )
                 .child(
-                    Label::new(if self.portable {
-                        "便携模式"
-                    } else {
-                        "AI 文本工作台"
-                    })
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .when(self.portable, |this| {
+                            this.child(
+                                Label::new("Portable")
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                        })
+                        .child(
+                            Label::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
                 ),
         )
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
-            .child(
-                Button::new("tb-new")
+    fn render_menu_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // macOS 使用系统顶部菜单栏（App::set_menus），窗口内不再重复绘制菜单行。
+        let specs = if cfg!(target_os = "macos") {
+            Vec::new()
+        } else {
+            menus::menu_specs(&self.plugins.command_descriptors())
+        };
+        let has_menu_buttons = !specs.is_empty();
+        let menu_buttons: Vec<AnyElement> = specs
+            .into_iter()
+            .map(|spec| {
+                let label = spec.label;
+                let entries = spec.entries;
+                Button::new(format!("menubar-{label}"))
                     .ghost()
                     .compact()
-                    .label("新建")
+                    .label(label)
+                    .dropdown_menu(move |menu, window, cx| {
+                        menus::apply_popup_menu(menu, &entries, window, cx)
+                    })
+                    .into_any_element()
+            })
+            .collect();
+
+        let icon_btn = |id: &'static str, icon: IconName, tip: &'static str| {
+            Button::new(id).ghost().compact().icon(icon).tooltip(tip)
+        };
+        let divider = || {
+            div()
+                .w(px(1.))
+                .h(px(16.))
+                .flex_none()
+                .mx_1()
+                .bg(cx.theme().border)
+        };
+
+        h_flex()
+            .w_full()
+            .h(px(34.))
+            .flex_none()
+            .items_center()
+            .px_2()
+            .gap_0p5()
+            .bg(cx.theme().background)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(menu_buttons)
+            .when(has_menu_buttons, |this| this.child(divider()))
+            .child(
+                icon_btn("tb-new", IconName::FilePlus, "新建 (Ctrl/Cmd+N)")
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
             .child(
-                Button::new("tb-open")
-                    .ghost()
-                    .compact()
-                    .label("打开")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                icon_btn("tb-open", IconName::FolderOpen, "打开 (Ctrl/Cmd+O)").on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.open_path_dialog(PathDialogMode::Open, Some(window), cx);
-                    })),
+                    }),
+                ),
             )
             .child(
-                Button::new("tb-save")
-                    .ghost()
-                    .compact()
-                    .label("保存")
+                icon_btn("tb-save", IconName::Save, "保存 (Ctrl/Cmd+S)")
                     .on_click(cx.listener(|this, _, window, cx| this.save_active(window, cx))),
             )
+            .child(divider())
             .child(
-                Button::new("tb-save-as")
-                    .ghost()
-                    .compact()
-                    .label("另存为")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_path_dialog(PathDialogMode::SaveAs, Some(window), cx);
-                    })),
-            )
-            .child(
-                Button::new("tb-close")
-                    .ghost()
-                    .compact()
-                    .label("关闭")
-                    .on_click(cx.listener(|this, _, _window, cx| this.close_active_tab(cx))),
-            )
-            .child(
-                Button::new("tb-find")
-                    .ghost()
-                    .compact()
-                    .label("查找")
+                icon_btn("tb-find", IconName::Search, "查找/替换 (Ctrl/Cmd+F)")
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_find(window, cx))),
             )
             .child(
-                Button::new("tb-palette")
-                    .ghost()
-                    .compact()
-                    .label("命令面板")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.palette.visible = !this.palette.visible;
-                        if this.palette.visible {
-                            this.palette.input.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
-                        }
-                        cx.notify();
-                    })),
+                icon_btn(
+                    "tb-palette",
+                    IconName::Command,
+                    "命令面板 (Ctrl/Cmd+Shift+P)",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.palette.visible = !this.palette.visible;
+                    if this.palette.visible {
+                        this.palette.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                    cx.notify();
+                })),
             )
+            .child(divider())
             .child(
-                Button::new("tb-diff")
-                    .ghost()
-                    .compact()
-                    .label("对比标签")
+                icon_btn("tb-diff", IconName::FileDiff, "对比两个标签页")
                     .on_click(cx.listener(|this, _, _window, cx| this.compare_tabs(cx))),
             )
             .child(
-                Button::new("tb-md")
-                    .ghost()
-                    .compact()
-                    .label("MD 预览")
+                icon_btn("tb-md", IconName::BookOpen, "Markdown 分屏预览")
+                    .selected(self.show_markdown_preview)
                     .on_click(cx.listener(|this, _, _window, cx| this.toggle_markdown_preview(cx))),
             )
             .child(
-                Button::new("tb-sidebar")
-                    .ghost()
-                    .compact()
-                    .label("侧栏")
+                icon_btn("tb-sidebar", IconName::PanelLeft, "显示/隐藏侧边栏")
+                    .selected(self.show_sidebar)
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.show_sidebar = !this.show_sidebar;
                         cx.notify();
                     })),
             )
+            .child(divider())
             .child(
-                Button::new("tb-reload")
-                    .ghost()
-                    .compact()
-                    .label("重载插件")
+                icon_btn("tb-reload", IconName::RefreshCw, "重载插件")
                     .on_click(cx.listener(|this, _, _window, cx| this.reload_plugins(cx))),
             )
             .child(div().flex_1())
@@ -1601,26 +1684,31 @@ impl Workspace {
         let mut doc_buttons = Vec::new();
         for id in self.documents.order().to_vec() {
             if let Some(doc) = self.documents.get(id) {
-                let label = format!(
-                    "{}{} {}",
-                    if Some(id) == active_id { "▸ " } else { "  " },
-                    doc.title(),
-                    if doc.is_dirty() { "●" } else { "" }
-                );
+                let is_active = Some(id) == active_id;
+                let label = format!("{}{}", doc.title(), if doc.is_dirty() { "  ●" } else { "" });
                 doc_buttons.push(
-                    Button::new(format!("side-tab-{}", id.0))
-                        .ghost()
-                        .compact()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let idx = this
-                                .documents
-                                .order()
-                                .iter()
-                                .position(|x| *x == id)
-                                .unwrap_or(0);
-                            this.activate_tab_index(idx, window, cx);
-                        }))
+                    div()
+                        .w_full()
+                        .rounded(px(6.))
+                        .when(is_active, |this| this.bg(cx.theme().list_active))
+                        .child(
+                            Button::new(format!("side-tab-{}", id.0))
+                                .ghost()
+                                .compact()
+                                .w_full()
+                                .justify_start()
+                                .icon(IconName::FileText)
+                                .label(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let idx = this
+                                        .documents
+                                        .order()
+                                        .iter()
+                                        .position(|x| *x == id)
+                                        .unwrap_or(0);
+                                    this.activate_tab_index(idx, window, cx);
+                                })),
+                        )
                         .into_any_element(),
                 );
             }
@@ -1639,6 +1727,8 @@ impl Workspace {
                 Button::new(format!("outline-{}", heading.line))
                     .ghost()
                     .compact()
+                    .w_full()
+                    .justify_start()
                     .label(outline_label(heading))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let Some(id) = this.documents.active_id() else {
@@ -1659,7 +1749,7 @@ impl Workspace {
             .plugins()
             .into_iter()
             .map(|manifest| {
-                Label::new(format!("• {} ({})", manifest.name, manifest.version))
+                Label::new(format!("• {}  {}", manifest.name, manifest.version))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .into_any_element()
@@ -1668,57 +1758,85 @@ impl Workspace {
 
         v_flex()
             .id("sidebar-scroll")
-            .w(px(230.))
+            .w(px(240.))
             .h_full()
             .flex_none()
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().sidebar_border)
             .bg(cx.theme().sidebar)
-            .p_2()
-            .gap_1()
             .overflow_y_scroll()
             .child(
-                Label::new("标签页")
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
+                Label::new("文档")
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .mt_3()
+                    .mx_3()
+                    .mb_1(),
             )
-            .children(doc_buttons)
-            .child(div().h(px(8.)))
-            .child(
-                Label::new("Markdown 大纲")
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .when(outline_elements.is_empty(), |this| {
+            .child(v_flex().w_full().px_2().gap(px(2.)).children(doc_buttons))
+            .when(!outline_elements.is_empty(), |this| {
                 this.child(
-                    Label::new("（仅 Markdown 文档显示）")
+                    Label::new("大纲")
                         .text_xs()
-                        .text_color(cx.theme().muted_foreground),
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .mt_4()
+                        .mx_3()
+                        .mb_1(),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .px_2()
+                        .gap(px(1.))
+                        .children(outline_elements),
                 )
             })
-            .children(outline_elements)
-            .child(div().h(px(8.)))
             .child(
                 Label::new("插件")
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .mt_4()
+                    .mx_3()
+                    .mb_1(),
             )
-            .children(plugin_elements)
+            .child(
+                v_flex()
+                    .w_full()
+                    .px_3()
+                    .pb_4()
+                    .gap_1()
+                    .children(plugin_elements),
+            )
     }
 
     fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.find.status.clone().unwrap_or_default();
         h_flex()
             .w_full()
+            .flex_none()
             .items_center()
             .gap_2()
             .px_3()
-            .py_1()
+            .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
-            .child(Input::new(&self.find.search_input).w(px(220.)).small())
-            .child(Input::new(&self.find.replace_input).w(px(220.)).small())
+            .child(
+                Input::new(&self.find.search_input)
+                    .w(px(240.))
+                    .small()
+                    .cleanable(true)
+                    .prefix(IconName::Search),
+            )
+            .child(
+                Input::new(&self.find.replace_input)
+                    .w(px(210.))
+                    .small()
+                    .cleanable(true),
+            )
             .child(
                 Checkbox::new("find-case")
                     .label("Aa")
@@ -1739,7 +1857,7 @@ impl Workspace {
             )
             .child(
                 Checkbox::new("find-regex")
-                    .label("正则")
+                    .label(".*")
                     .checked(self.find.regex)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.find.regex = *checked;
@@ -1760,17 +1878,20 @@ impl Workspace {
                     .label("全部替换")
                     .on_click(cx.listener(|this, _, _window, cx| this.replace_all_in_active(cx))),
             )
-            .child(
-                Label::new(status)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            )
+            .when(!status.is_empty(), |this| {
+                this.child(
+                    Label::new(status)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
             .child(div().flex_1())
             .child(
                 Button::new("find-close")
                     .ghost()
                     .compact()
-                    .label("关闭")
+                    .icon(IconName::X)
+                    .tooltip("关闭查找")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.find.visible = false;
                         cx.notify();
@@ -1795,42 +1916,59 @@ impl Workspace {
         };
         let editor_view = div()
             .flex_1()
+            .h_full()
             .min_w(px(0.))
             .min_h(px(0.))
             .overflow_hidden()
-            .child(Editor::new(&slot.state).size_full());
+            .bg(cx.theme().background)
+            .child(
+                Editor::new(&slot.state)
+                    .bordered(false)
+                    .size_full()
+                    .gutter_style(
+                        GutterStyle::default()
+                            .with_line_number_color(cx.theme().muted_foreground)
+                            .with_active_line_number_color(cx.theme().foreground)
+                            .with_line_number_font_size(px(12.)),
+                    ),
+            );
 
+        let container = h_flex()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.))
+            .items_stretch()
+            .overflow_hidden();
         if preview {
             let content = doc.content().to_string();
-            h_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_hidden()
+            container
                 .child(editor_view)
                 .child(
                     v_flex()
-                        .w(relative(0.5))
+                        .w(relative(0.45))
                         .h_full()
+                        .flex_none()
+                        .min_w(px(0.))
+                        .min_h(px(0.))
                         .border_l_1()
                         .border_color(cx.theme().border)
+                        .bg(cx.theme().sidebar)
                         .overflow_hidden()
                         .child(
                             div()
                                 .id("markdown-preview-scroll")
-                                .size_full()
+                                .flex_1()
+                                .min_h(px(0.))
                                 .overflow_y_scroll()
-                                .p_4()
+                                .px(px(24.))
+                                .py(px(16.))
                                 .child(preview_element(format!("md-preview-{doc_id}"), &content)),
                         ),
                 )
+                .into_any_element()
         } else {
-            h_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_hidden()
-                .child(editor_view)
+            container.child(editor_view).into_any_element()
         }
-        .into_any_element()
     }
 
     fn render_diff_area(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1838,12 +1976,14 @@ impl Workspace {
             return div().into_any_element();
         };
         v_flex()
+            .w_full()
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
             .child(
                 h_flex()
                     .w_full()
+                    .flex_none()
                     .items_center()
                     .justify_between()
                     .px_3()
@@ -1863,7 +2003,8 @@ impl Workspace {
                         Button::new("close-diff")
                             .ghost()
                             .compact()
-                            .label("关闭对比")
+                            .icon(IconName::X)
+                            .tooltip("关闭对比")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.side_by_side_diff = None;
                                 cx.notify();
@@ -1936,16 +2077,17 @@ impl Workspace {
             ToastLevel::Info => cx.theme().muted_foreground,
         };
         StatusBar::new()
-            .left(Label::new(format!("{cursor}  |  {syntax}  |  {dirty}")))
-            .child(Label::new(status_text).text_color(status_color))
-            .right(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Label::new(format!("{encoding} ({bom})")))
-                    .child(Label::new(eol))
-                    .when(self.portable, |this| this.child(Label::new("Portable"))),
-            )
+            .left(Label::new(cursor).text_xs())
+            .left(Label::new("·").text_xs().text_color(cx.theme().border))
+            .left(Label::new(syntax).text_xs())
+            .child(Label::new(status_text).text_xs().text_color(status_color))
+            .right(Label::new(format!("{encoding} ({bom})")).text_xs())
+            .right(Label::new(eol).text_xs())
+            .right(Label::new(dirty).text_xs())
+            .right(Label::new(format!("插件 {}", self.plugins.plugins().len())).text_xs())
+            .when(self.portable, |this| {
+                this.right(Label::new("Portable").text_xs())
+            })
     }
 
     fn render_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1958,8 +2100,20 @@ impl Workspace {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00000099))
+                .bg(rgba(0x00000066))
                 .occlude()
+        };
+        let modal_panel = |cx: &mut Context<Self>, width: f32| {
+            v_flex()
+                .w(px(width))
+                .gap_4()
+                .p_5()
+                .rounded(px(12.))
+                .bg(cx.theme().popover)
+                .text_color(cx.theme().popover_foreground)
+                .border_1()
+                .border_color(cx.theme().border)
+                .shadow_lg()
         };
 
         if self.path_dialog.is_some() {
@@ -1968,15 +2122,24 @@ impl Workspace {
                 Some(PathDialogMode::SaveAs) => "另存为",
                 None => "",
             };
-            let panel = v_flex()
-                .w(px(560.))
-                .gap_3()
-                .p_4()
-                .rounded(cx.theme().radius_lg)
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(Label::new(title).text_lg())
+            let panel = modal_panel(cx, 560.)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(Label::new(title).text_lg())
+                        .child(
+                            Button::new("path-close")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::X)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.path_dialog = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
                 .child(Input::new(&self.path_input).w_full())
                 .child(
                     h_flex()
@@ -2001,14 +2164,7 @@ impl Workspace {
         if let Some(pending) = &self.pending_prompt {
             let title = pending.options.title.clone();
             let placeholder = pending.options.placeholder.clone().unwrap_or_default();
-            let panel = v_flex()
-                .w(px(560.))
-                .gap_3()
-                .p_4()
-                .rounded(cx.theme().radius_lg)
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().border)
+            let panel = modal_panel(cx, 560.)
                 .child(Label::new(title).text_lg())
                 .when(!placeholder.is_empty(), |this| {
                     this.child(
@@ -2040,15 +2196,7 @@ impl Workspace {
         if let Some(pending) = &self.pending_pick {
             let title = pending.options.title.clone();
             let items = pending.options.items.clone();
-            let mut panel = v_flex()
-                .w(px(520.))
-                .gap_2()
-                .p_4()
-                .rounded(cx.theme().radius_lg)
-                .bg(cx.theme().background)
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(Label::new(title).text_lg());
+            let mut panel = modal_panel(cx, 520.).child(Label::new(title).text_lg());
             for item in items {
                 let label = match &item.detail {
                     Some(detail) if !detail.is_empty() => format!("{} — {}", item.label, detail),
@@ -2058,6 +2206,8 @@ impl Workspace {
                 panel = panel.child(
                     Button::new(format!("pick-{}", value))
                         .ghost()
+                        .w_full()
+                        .justify_start()
                         .label(label)
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.finish_pick(Some(value.clone()), cx);
@@ -2086,30 +2236,39 @@ impl Workspace {
                 DiffScope::Document => "替换整篇文档",
             };
             let panel = v_flex()
-                .w(px(900.))
-                .max_h(relative(0.82))
-                .gap_2()
-                .p_4()
-                .rounded(cx.theme().radius_lg)
-                .bg(cx.theme().background)
+                .w(px(920.))
+                .max_h(relative(0.84))
+                .gap_3()
+                .p_5()
+                .rounded(px(12.))
+                .bg(cx.theme().popover)
+                .text_color(cx.theme().popover_foreground)
                 .border_1()
                 .border_color(cx.theme().border)
+                .shadow_lg()
                 .child(
                     h_flex()
                         .w_full()
+                        .items_center()
                         .justify_between()
                         .child(Label::new(title).text_lg())
-                        .child(Label::new(format!(
-                            "{scope_label}  {}",
-                            stats_text(&proposal.preview)
-                        ))),
+                        .child(
+                            Label::new(format!("{scope_label}  {}", stats_text(&proposal.preview)))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
                 )
                 .child(
                     div()
                         .id("inline-diff-scroll")
                         .w_full()
+                        .flex_1()
+                        .min_h(px(0.))
                         .max_h(px(460.))
                         .overflow_y_scroll()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(cx.theme().border)
                         .child(render_diff_rows(&proposal.preview, cx)),
                 )
                 .child(
@@ -2134,6 +2293,50 @@ impl Workspace {
             layers.push(backdrop().child(panel).into_any_element());
         }
 
+        if self.show_about {
+            let panel = modal_panel(cx, 480.)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(Label::new("关于 NotepadX").text_lg())
+                        .child(
+                            Button::new("about-close")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::X)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.show_about = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    Label::new(format!("版本 {}", env!("CARGO_PKG_VERSION")))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    Label::new(
+                        "面向 AI 时代的轻量跨平台文本工作台。\n支持多编码、自动草稿恢复、Diff、Markdown 预览与 QuickJS 插件。",
+                    )
+                    .text_sm(),
+                )
+                .child(
+                    h_flex().w_full().justify_end().child(
+                        Button::new("about-ok")
+                            .primary()
+                            .label("关闭")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.show_about = false;
+                                cx.notify();
+                            })),
+                    ),
+                );
+            layers.push(backdrop().child(panel).into_any_element());
+        }
+
         if self.palette.visible {
             let query = self.palette.input.read(cx).value().to_string();
             let items: Vec<npx_core::CommandDescriptor> = self
@@ -2146,57 +2349,75 @@ impl Workspace {
             let mut list = v_flex()
                 .id("palette-list")
                 .w_full()
-                .max_h(px(320.))
+                .max_h(px(340.))
                 .overflow_y_scroll()
-                .gap_1();
+                .gap(px(2.));
             for (idx, cmd) in items.iter().enumerate() {
                 let id = cmd.id.clone();
-                let shortcut = cmd.shortcut.clone().unwrap_or_default();
-                let label = if shortcut.is_empty() {
-                    format!(
-                        "{}  ·  {}",
-                        cmd.title,
-                        cmd.category.clone().unwrap_or_default()
-                    )
+                let category = display_category(cmd.category.as_deref().unwrap_or(""));
+                let shortcut = cmd
+                    .shortcut
+                    .as_deref()
+                    .map(display_shortcut)
+                    .unwrap_or_default();
+                let meta = if shortcut.is_empty() {
+                    category.to_string()
                 } else {
-                    format!(
-                        "{}  ·  {}  [{}]",
-                        cmd.title,
-                        cmd.category.clone().unwrap_or_default(),
-                        shortcut
-                    )
+                    format!("{category}  {shortcut}")
                 };
-                let button = Button::new(format!("palette-item-{}", cmd.id))
-                    .ghost()
-                    .compact()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.palette.visible = false;
-                        this.execute_command_by_id(&id, None, cx);
-                    }));
                 list = list.child(
-                    div()
+                    h_flex()
+                        .id(format!("palette-item-{}", cmd.id))
                         .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(6.))
                         .when(idx == self.palette.selected, |this| {
-                            this.bg(cx.theme().accent)
+                            this.bg(cx.theme().list_active)
                         })
-                        .child(button),
+                        .child(Label::new(cmd.title.clone()).text_sm())
+                        .child(
+                            Label::new(meta)
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.palette.visible = false;
+                            this.execute_command_by_id(&id, None, cx);
+                        })),
                 );
             }
             let panel = v_flex()
-                .absolute()
-                .top(px(86.))
-                .left(px(250.))
-                .w(px(640.))
-                .p_3()
+                .w(px(620.))
+                .max_h(px(440.))
+                .p_2()
                 .gap_2()
-                .rounded(cx.theme().radius_lg)
-                .bg(cx.theme().background)
+                .rounded(px(12.))
+                .bg(cx.theme().popover)
+                .text_color(cx.theme().popover_foreground)
                 .border_1()
                 .border_color(cx.theme().border)
-                .child(Input::new(&self.palette.input).w_full())
+                .shadow_lg()
+                .child(
+                    Input::new(&self.palette.input)
+                        .w_full()
+                        .cleanable(true)
+                        .prefix(IconName::Search),
+                )
                 .child(list);
-            layers.push(panel.into_any_element());
+            layers.push(
+                h_flex()
+                    .absolute()
+                    .top(px(82.))
+                    .left_0()
+                    .w_full()
+                    .justify_center()
+                    .child(panel)
+                    .into_any_element(),
+            );
         }
 
         layers
@@ -2210,17 +2431,80 @@ impl Render for Workspace {
         self.sync_editors(window, cx);
         self.ensure_active_editor(window, cx);
 
-        let active_idx = self
-            .documents
-            .active_id()
-            .and_then(|id| self.documents.order().iter().position(|x| *x == id))
-            .unwrap_or(0);
-        let tabs: Vec<Tab> = self
+        let active_tab_id = self.documents.active_id();
+        let tab_elements: Vec<AnyElement> = self
             .documents
             .iter()
             .map(|doc| {
-                let label = format!("{}{}", doc.title(), if doc.is_dirty() { " ●" } else { "" });
-                Tab::new().label(label)
+                let id = doc.id();
+                let is_active = Some(id) == active_tab_id;
+                let title = doc.title().to_string();
+                let dirty = doc.is_dirty();
+                h_flex()
+                    .id(format!("tab-{}", id.0))
+                    .relative()
+                    .h_full()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .pl_3()
+                    .pr_1()
+                    .border_r_1()
+                    .border_color(cx.theme().border)
+                    .when(is_active, |this| this.bg(cx.theme().background))
+                    .when(is_active, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(cx.theme().primary),
+                        )
+                    })
+                    .child(
+                        Label::new(title)
+                            .text_sm()
+                            .when(is_active, |label| {
+                                label
+                                    .text_color(cx.theme().tab_active_foreground)
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            })
+                            .when(!is_active, |label| {
+                                label.text_color(cx.theme().tab_foreground)
+                            }),
+                    )
+                    .when(dirty, |this| {
+                        this.child(
+                            div()
+                                .w(px(7.))
+                                .h(px(7.))
+                                .flex_none()
+                                .rounded(px(4.))
+                                .bg(cx.theme().primary),
+                        )
+                    })
+                    .child(
+                        Button::new(format!("tab-close-{}", id.0))
+                            .ghost()
+                            .compact()
+                            .icon(IconName::X)
+                            .tooltip("关闭标签页")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.close_tab_by_id(id, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let idx = this
+                            .documents
+                            .order()
+                            .iter()
+                            .position(|x| *x == id)
+                            .unwrap_or(0);
+                        this.activate_tab_index(idx, window, cx);
+                    }))
+                    .into_any_element()
             })
             .collect();
 
@@ -2244,66 +2528,117 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_reload_plugins))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_replace_all))
+            .on_action(cx.listener(Self::on_show_about))
+            .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_quit))
             .child(self.render_title_bar(cx))
             .child(
                 h_flex()
                     .w_full()
-                    .items_center()
+                    .h(px(36.))
+                    .flex_none()
+                    .items_stretch()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .child(
-                        div().flex_1().min_w(px(0.)).child(
-                            TabBar::new("doc-tabs")
-                                .selected_index(active_idx)
-                                .children(tabs)
-                                .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                    this.activate_tab_index(*ix, window, cx);
-                                })),
-                        ),
-                    )
-                    .child(
-                        Button::new("tab-new")
-                            .ghost()
-                            .compact()
-                            .label("+")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-                    ),
-            )
-            .child(self.render_toolbar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .relative()
-                    .overflow_hidden()
+                    .bg(cx.theme().tab_bar)
                     .child(
                         h_flex()
-                            .size_full()
+                            .id("doc-tab-strip")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .items_stretch()
+                            .overflow_x_scroll()
+                            .children(tab_elements),
+                    )
+                    .child(
+                        h_flex().flex_none().items_center().px_2().child(
+                            Button::new("tab-new")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::Plus)
+                                .tooltip("新建标签页")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.new_tab(window, cx)),
+                                ),
+                        ),
+                    ),
+            )
+            .child(self.render_menu_toolbar(cx))
+            .child(
+                h_flex()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .items_stretch()
+                    .overflow_hidden()
+                    .when(self.show_sidebar, |this| {
+                        this.child(self.render_sidebar(cx))
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .h_full()
+                            .min_w(px(0.))
                             .min_h(px(0.))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .min_h(px(0.))
-                                    .overflow_hidden()
-                                    .when(self.find.visible, |this| {
-                                        this.child(self.render_find_bar(cx))
-                                    })
-                                    .child(if self.side_by_side_diff.is_some() {
-                                        self.render_diff_area(cx).into_any_element()
-                                    } else {
-                                        self.render_editor_area(window, cx).into_any_element()
-                                    }),
-                            )
-                            .when(self.show_sidebar, |this| {
-                                this.child(self.render_sidebar(cx))
+                            .overflow_hidden()
+                            .when(self.find.visible, |this| {
+                                this.child(self.render_find_bar(cx))
+                            })
+                            .child(if self.side_by_side_diff.is_some() {
+                                self.render_diff_area(cx).into_any_element()
+                            } else {
+                                self.render_editor_area(window, cx).into_any_element()
                             }),
                     ),
             )
             .child(self.render_status_bar(cx))
             .children(overlay_layers)
+    }
+}
+
+/// 把命令注册表中的分类名转换为界面语言。
+fn display_category(category: &str) -> &str {
+    match category.to_ascii_lowercase().as_str() {
+        "file" => "文件",
+        "edit" => "编辑",
+        "view" => "视图",
+        "tools" => "工具",
+        "plugins" => "插件",
+        _ => category,
+    }
+}
+
+/// 根据平台格式化快捷键显示（macOS 使用符号，其它平台使用 Ctrl+Shift+N 风格）。
+fn display_shortcut(raw: &str) -> String {
+    let parts: Vec<String> = raw
+        .split('-')
+        .map(|part| {
+            let lower = part.to_ascii_lowercase();
+            if cfg!(target_os = "macos") {
+                match lower.as_str() {
+                    "ctrl" | "cmd" | "command" => "⌘".to_string(),
+                    "shift" => "⇧".to_string(),
+                    "alt" | "option" => "⌥".to_string(),
+                    other => other.to_ascii_uppercase(),
+                }
+            } else {
+                match lower.as_str() {
+                    "ctrl" | "cmd" | "command" => "Ctrl".to_string(),
+                    "shift" => "Shift".to_string(),
+                    "alt" | "option" => "Alt".to_string(),
+                    other => other.to_ascii_uppercase(),
+                }
+            }
+        })
+        .collect();
+    if cfg!(target_os = "macos") {
+        parts.join("")
+    } else {
+        parts.join("+")
     }
 }
 

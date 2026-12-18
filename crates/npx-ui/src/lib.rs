@@ -9,6 +9,7 @@ pub mod diff_view;
 pub mod editor_view;
 pub mod find_bar;
 pub mod markdown_view;
+pub mod menus;
 pub mod plugin_modal;
 pub mod workspace;
 

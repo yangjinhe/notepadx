@@ -45,7 +45,7 @@ fn main() -> ExitCode {
         portable,
     };
 
-    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     application.run(move |cx| {
         gpui_kit::init(cx);
         let window_options = WindowOptions {

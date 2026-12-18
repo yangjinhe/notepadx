@@ -64,7 +64,7 @@ sudo apt-get install -y \
 | `Ctrl/Cmd + W` | 关闭当前标签页 |
 | `Ctrl/Cmd + F` | 查找/替换条 |
 | `Ctrl/Cmd + Shift + P` | 命令面板（内置命令 + 插件命令） |
-| `Ctrl/Cmd + B` | 显示/隐藏侧边栏（标签、Markdown 大纲、插件） |
+| `Ctrl/Cmd + Shift + B` | 显示/隐藏侧边栏（标签、Markdown 大纲、插件） |
 | `Ctrl + Shift + D` | 对比两个标签页 |
 | `Ctrl + Shift + M` | Markdown 分屏预览 |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | 切换标签页 |

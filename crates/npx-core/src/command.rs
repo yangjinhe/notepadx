@@ -57,6 +57,8 @@ impl CommandRegistry {
             ("file.save_as", "另存为...", "File", Some("ctrl-shift-s")),
             ("tab.close", "关闭标签页", "File", Some("ctrl-w")),
             ("edit.find", "查找/替换...", "Edit", Some("ctrl-f")),
+            ("edit.find_next", "查找下一个", "Edit", Some("f3")),
+            ("edit.replace_all", "全部替换", "Edit", None),
             (
                 "edit.command_palette",
                 "命令面板...",
