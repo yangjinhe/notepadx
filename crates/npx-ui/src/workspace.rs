@@ -17,9 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, relative, rgba, AnyElement, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px, relative, rgba, AnyElement, App, AppContext as _, Context, Entity, ExternalPaths,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, PathPromptOptions,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use npx_core::{
     diff_texts, encoding_by_name, format_json, sort_lines, CommandRegistry, CommandSource,
@@ -82,13 +82,6 @@ pub struct BootConfig {
     pub portable: bool,
 }
 
-/// 打开/另存为路径对话框模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathDialogMode {
-    Open,
-    SaveAs,
-}
-
 /// 工作区根视图。
 pub struct Workspace {
     documents: DocumentStore,
@@ -101,8 +94,6 @@ pub struct Workspace {
     // 输入框与弹窗状态
     find: FindState,
     palette: CommandPaletteState,
-    path_input: Entity<InputState>,
-    path_dialog: Option<PathDialogMode>,
     prompt_input: Entity<InputState>,
     pending_prompt: Option<PendingPrompt>,
     pending_pick: Option<PendingPick>,
@@ -183,7 +174,6 @@ impl Workspace {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("查找..."));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("替换为..."));
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入命令名称..."));
-        let path_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入文件路径..."));
         let prompt_input = cx.new(|cx| InputState::new(window, cx).placeholder("请输入..."));
 
         // 会话恢复；失败时保留错误提示并使用空白草稿。
@@ -272,6 +262,8 @@ impl Workspace {
             KeyBinding::new("ctrl-tab", NextTabAction, Some("NotePadX")),
             KeyBinding::new("ctrl-shift-tab", PrevTabAction, Some("NotePadX")),
             KeyBinding::new("f3", FindNextAction, Some("NotePadX")),
+            KeyBinding::new("cmd-q", QuitAction, Some("NotePadX")),
+            KeyBinding::new("ctrl-q", QuitAction, Some("NotePadX")),
         ]);
 
         let find = FindState::new(search_input, replace_input);
@@ -283,14 +275,6 @@ impl Workspace {
             |this: &mut Workspace, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.finish_prompt(true, cx);
-                }
-            },
-        );
-        let path_sub = cx.subscribe(
-            &path_input,
-            |this: &mut Workspace, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_path_dialog(cx);
                 }
             },
         );
@@ -329,8 +313,6 @@ impl Workspace {
             portable: boot.portable,
             find,
             palette,
-            path_input,
-            path_dialog: None,
             prompt_input,
             pending_prompt: None,
             pending_pick: None,
@@ -340,7 +322,7 @@ impl Workspace {
             show_about: false,
             side_by_side_diff,
             status,
-            _subscriptions: vec![prompt_sub, path_sub, palette_sub, search_sub],
+            _subscriptions: vec![prompt_sub, palette_sub, search_sub],
             commands,
             plugins,
             runtime,
@@ -424,7 +406,6 @@ impl Workspace {
         self.pending_prompt.is_some()
             || self.pending_pick.is_some()
             || self.pending_diff.is_some()
-            || self.path_dialog.is_some()
             || self.palette.visible
     }
 
@@ -505,7 +486,7 @@ impl Workspace {
         .detach();
     }
 
-    fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_active(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.documents.active_id() else {
             return;
         };
@@ -515,7 +496,7 @@ impl Workspace {
             .map(|d| d.path().is_none())
             .unwrap_or(true);
         if needs_path {
-            self.open_path_dialog(PathDialogMode::SaveAs, Some(window), cx);
+            self.save_as_dialog(cx);
             return;
         }
         let result = self.documents.get_mut(id).map(|doc| doc.save());
@@ -803,6 +784,46 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 手动切换当前标签页的语法/文件类型，并同步刷新编辑器高亮。
+    fn set_active_syntax(&mut self, syntax: SyntaxId, cx: &mut Context<Self>) {
+        let Some(id) = self.documents.active_id() else {
+            return;
+        };
+        let label = syntax.label();
+        if let Some(doc) = self.documents.get_mut(id) {
+            doc.set_syntax(syntax.clone());
+        }
+        if let Some(slot) = self.editors.get(&id) {
+            let language = syntax.highlighter_language().to_string();
+            slot.state
+                .update(cx, |state, cx| state.set_highlighter(language, cx));
+        }
+        self.status = StatusMessage::success(format!("文件类型已切换为 {label}"));
+        self.schedule_autosave(cx);
+        cx.notify();
+    }
+
+    /// 根据文件路径/内容重新自动检测文件类型。
+    fn auto_detect_syntax(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let id = doc.id();
+        let detected = SyntaxId::detect(doc.path(), doc.content());
+        let label = detected.label();
+        if let Some(doc) = self.documents.get_mut(id) {
+            doc.set_syntax(detected.clone());
+        }
+        if let Some(slot) = self.editors.get(&id) {
+            let language = detected.highlighter_language().to_string();
+            slot.state
+                .update(cx, |state, cx| state.set_highlighter(language, cx));
+        }
+        self.status = StatusMessage::success(format!("文件类型已自动检测为 {label}"));
+        self.schedule_autosave(cx);
+        cx.notify();
+    }
+
     fn apply_text_tool(&mut self, tool: &str, cx: &mut Context<Self>) {
         let Some(doc) = self.documents.active() else {
             return;
@@ -873,49 +894,74 @@ impl Workspace {
     // 路径对话框 / 插件弹窗 / 命令执行
     // ---------------------------------------------------------------------
 
-    fn open_path_dialog(
-        &mut self,
-        mode: PathDialogMode,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
-        let default_value = match mode {
-            PathDialogMode::Open => String::new(),
-            PathDialogMode::SaveAs => self
-                .documents
-                .active()
-                .and_then(|d| d.path())
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-        };
-        self.path_dialog = Some(mode);
-        if let Some(window) = window {
-            self.path_input.update(cx, |input, cx| {
-                input.set_value(default_value, window, cx);
-                input.focus(window, cx);
+    /// 调起平台原生“打开文件”对话框（支持多选），替代手输路径。
+    fn open_file_dialog(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("打开文件".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = receiver.await;
+            let _ = weak.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    let count = paths.len();
+                    for path in paths {
+                        this.open_file_path(path, None, cx);
+                    }
+                    if count > 1 {
+                        this.status = StatusMessage::success(format!("已打开 {count} 个文件"));
+                        cx.notify();
+                    }
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    this.status = StatusMessage::error(format!("打开文件对话框失败: {err}"));
+                    cx.notify();
+                }
+                Err(_) => {}
             });
-        }
-        cx.notify();
+        })
+        .detach();
     }
 
-    fn submit_path_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(mode) = self.path_dialog.take() else {
-            return;
-        };
-        let raw = self.path_input.read(cx).value().to_string();
-        let path = expand_tilde(raw.trim());
-        if path.as_os_str().is_empty() {
-            self.status = StatusMessage::warn("路径不能为空");
-            cx.notify();
-            return;
-        }
-        match mode {
-            PathDialogMode::Open => {
-                // 这里没有窗口引用，先打开文档；下一帧 render 会创建 Editor 并聚焦。
-                self.open_file_path(path, None, cx);
+    /// 调起平台原生“另存为”对话框，从当前文档路径或主目录开始。
+    fn save_as_dialog(&mut self, cx: &mut Context<Self>) {
+        let (directory, suggested_name) = match self.documents.active() {
+            Some(doc) => {
+                let dir = doc
+                    .path()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .or_else(home_dir)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let name = doc
+                    .path()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("{}.txt", doc.title()));
+                (dir, name)
             }
-            PathDialogMode::SaveAs => self.save_as_path(path, cx),
-        }
+            None => (
+                home_dir().unwrap_or_else(|| PathBuf::from(".")),
+                "Untitled.txt".into(),
+            ),
+        };
+        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested_name));
+        cx.spawn(async move |weak, cx| match receiver.await {
+            Ok(Ok(Some(path))) => {
+                let _ = weak.update(cx, |this, cx| this.save_as_path(path, cx));
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                let _ = weak.update(cx, |this, cx| {
+                    this.status = StatusMessage::error(format!("另存为对话框失败: {err}"));
+                    cx.notify();
+                });
+            }
+            Err(_) => {}
+        })
+        .detach();
     }
 
     fn finish_prompt(&mut self, accept: bool, cx: &mut Context<Self>) {
@@ -1033,6 +1079,14 @@ impl Workspace {
             self.run_plugin_command(&plugin_id, id, cx);
             return;
         }
+        if let Some(key) = id.strip_prefix("syntax.") {
+            if key == "auto" {
+                self.auto_detect_syntax(cx);
+            } else {
+                self.set_active_syntax(syntax_from_label(key), cx);
+            }
+            return;
+        }
         match id {
             "file.new" => {
                 if let Some(window) = window.as_deref_mut() {
@@ -1042,15 +1096,13 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            "file.open" => self.open_path_dialog(PathDialogMode::Open, window.as_deref_mut(), cx),
+            "file.open" => self.open_file_dialog(cx),
             "file.save" => {
                 if let Some(window) = window.as_deref_mut() {
                     self.save_active(window, cx);
                 }
             }
-            "file.save_as" => {
-                self.open_path_dialog(PathDialogMode::SaveAs, window.as_deref_mut(), cx)
-            }
+            "file.save_as" => self.save_as_dialog(cx),
             "tab.close" => self.close_active_tab(cx),
             "edit.find" => {
                 if let Some(window) = window.as_deref_mut() {
@@ -1392,8 +1444,8 @@ impl Workspace {
         self.new_tab(window, cx);
     }
 
-    fn on_open_file(&mut self, _: &OpenFileAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_path_dialog(PathDialogMode::Open, Some(window), cx);
+    fn on_open_file(&mut self, _: &OpenFileAction, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_dialog(cx);
     }
 
     fn on_save_file(&mut self, _: &SaveFileAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -1403,10 +1455,10 @@ impl Workspace {
     fn on_save_file_as(
         &mut self,
         _: &SaveFileAsAction,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_path_dialog(PathDialogMode::SaveAs, Some(window), cx);
+        self.save_as_dialog(cx);
     }
 
     fn on_close_tab(&mut self, _: &CloseTabAction, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1616,11 +1668,8 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
             )
             .child(
-                icon_btn("tb-open", IconName::FolderOpen, "打开 (Ctrl/Cmd+O)").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.open_path_dialog(PathDialogMode::Open, Some(window), cx);
-                    }),
-                ),
+                icon_btn("tb-open", IconName::FolderOpen, "打开 (Ctrl/Cmd+O)")
+                    .on_click(cx.listener(|this, _, _window, cx| this.open_file_dialog(cx))),
             )
             .child(
                 icon_btn("tb-save", IconName::Save, "保存 (Ctrl/Cmd+S)")
@@ -2116,51 +2165,6 @@ impl Workspace {
                 .shadow_lg()
         };
 
-        if self.path_dialog.is_some() {
-            let title = match self.path_dialog {
-                Some(PathDialogMode::Open) => "打开文件",
-                Some(PathDialogMode::SaveAs) => "另存为",
-                None => "",
-            };
-            let panel = modal_panel(cx, 560.)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(Label::new(title).text_lg())
-                        .child(
-                            Button::new("path-close")
-                                .ghost()
-                                .compact()
-                                .icon(IconName::X)
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.path_dialog = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(Input::new(&self.path_input).w_full())
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
-                        .child(Button::new("path-cancel").ghost().label("取消").on_click(
-                            cx.listener(|this, _, _window, cx| {
-                                this.path_dialog = None;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(Button::new("path-ok").primary().label("确定").on_click(
-                            cx.listener(|this, _, _window, cx| {
-                                this.submit_path_dialog(cx);
-                            }),
-                        )),
-                );
-            layers.push(backdrop().child(panel).into_any_element());
-        }
-
         if let Some(pending) = &self.pending_prompt {
             let title = pending.options.title.clone();
             let placeholder = pending.options.placeholder.clone().unwrap_or_default();
@@ -2511,10 +2515,33 @@ impl Render for Workspace {
         let overlay_layers = self.render_overlays(cx);
 
         v_flex()
+            .id("workspace-root")
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .key_context("NotePadX")
+            .can_drop(|payload, _, _| payload.is::<ExternalPaths>())
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                let files: Vec<PathBuf> = paths
+                    .paths()
+                    .iter()
+                    .filter(|p| p.is_file())
+                    .cloned()
+                    .collect();
+                if files.is_empty() {
+                    this.status = StatusMessage::warn("仅支持拖入文件，不支持文件夹");
+                    cx.notify();
+                    return;
+                }
+                let count = files.len();
+                for path in files {
+                    this.open_file_path(path, None, cx);
+                }
+                if count > 1 {
+                    this.status = StatusMessage::success(format!("已拖入打开 {count} 个文件"));
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_open_file))
             .on_action(cx.listener(Self::on_save_file))
@@ -2608,6 +2635,7 @@ fn display_category(category: &str) -> &str {
         "view" => "视图",
         "tools" => "工具",
         "plugins" => "插件",
+        "language" => "语言",
         _ => category,
     }
 }
@@ -2660,26 +2688,9 @@ fn syntax_from_label(label: &str) -> SyntaxId {
         "css" => SyntaxId::Css,
         "sql" => SyntaxId::Sql,
         "ini" => SyntaxId::Ini,
+        "plaintext" | "plain" | "text" | "txt" => SyntaxId::PlainText,
         _ => SyntaxId::PlainText,
     }
-}
-
-/// 展开路径开头的 `~` 到用户主目录；不做通配符展开。
-fn expand_tilde(input: &str) -> PathBuf {
-    if input == "~" {
-        if let Some(home) = home_dir() {
-            return home;
-        }
-    }
-    if let Some(rest) = input
-        .strip_prefix("~/")
-        .or_else(|| input.strip_prefix("~\\"))
-    {
-        if let Some(home) = home_dir() {
-            return home.join(rest);
-        }
-    }
-    Path::new(input).to_path_buf()
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -2762,5 +2773,26 @@ impl HostBridge for FailingHostBridge {
         _key: &str,
     ) -> Result<Option<serde_json::Value>, HostError> {
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_file_type_keys() {
+        assert_eq!(syntax_from_label("json"), SyntaxId::Json);
+        assert_eq!(syntax_from_label("Markdown"), SyntaxId::Markdown);
+        assert_eq!(syntax_from_label("ts"), SyntaxId::TypeScript);
+        assert_eq!(syntax_from_label("plaintext"), SyntaxId::PlainText);
+        assert_eq!(syntax_from_label("unknown"), SyntaxId::PlainText);
+    }
+
+    #[test]
+    fn maps_command_categories() {
+        assert_eq!(display_category("Language"), "语言");
+        assert_eq!(display_category("file"), "文件");
+        assert_eq!(display_category("custom"), "custom");
     }
 }

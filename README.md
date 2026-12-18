@@ -14,6 +14,8 @@
 | :--- | :--- |
 | Cargo Workspace 分层（core / plugin-api / plugin-js / ui / app） | ✅ |
 | 文档模型：多标签、脏状态、`revision` 乐观锁 | ✅ |
+| 文件打开：原生文件选择器（可多选）、拖拽文件到窗口打开、`--diff`/命令行参数 | ✅ |
+| 手动切换文件类型/语法高亮（语言菜单、命令面板） | ✅ |
 | 编码探测与转换：UTF-8(BOM)、UTF-16 LE/BE、GBK/GB18030、Shift-JIS、Big5、Windows-1252 等 | ✅ |
 | 换行符探测、LF/CRLF/CR 切换、保存时按编码/EOL 写回 | ✅ |
 | Session 草稿自动持久化：500ms 防抖 + 原子 `rename` + 崩溃残余 `.tmp` 容错 + 外部修改检测 | ✅ |
@@ -62,12 +64,14 @@ sudo apt-get install -y \
 | `Ctrl/Cmd + N` | 新建标签页 |
 | `Ctrl/Cmd + O` / `S` / `Shift+S` | 打开 / 保存 / 另存为 |
 | `Ctrl/Cmd + W` | 关闭当前标签页 |
+| `Cmd/Ctrl + Q` | 退出应用 |
 | `Ctrl/Cmd + F` | 查找/替换条 |
 | `Ctrl/Cmd + Shift + P` | 命令面板（内置命令 + 插件命令） |
 | `Ctrl/Cmd + Shift + B` | 显示/隐藏侧边栏（标签、Markdown 大纲、插件） |
 | `Ctrl + Shift + D` | 对比两个标签页 |
 | `Ctrl + Shift + M` | Markdown 分屏预览 |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | 切换标签页 |
+| `F3` | 查找下一个 |
 
 ## 数据目录与便携模式
 
@@ -79,6 +83,13 @@ sudo apt-get install -y \
 - 目录结构：
   - `session/manifest.json` + `session/drafts/<doc-id>.txt`：自动恢复的草稿与标签状态
   - `plugins/<plugin-id>/manifest.json` + 入口 JS：外部插件目录，启动或“重载插件”时加载
+
+## 文件打开与文件类型
+
+- 点击工具栏“打开”或菜单 `文件 → 打开...`，使用系统原生文件选择对话框（支持一次选择多个文件）。
+- 直接把文件从 Finder / 资源管理器 / 文件管理器拖到 NotepadX 窗口中即可打开；拖入多个文件会依次打开为新标签页。
+- 通过菜单 `语言` 可手动指定当前标签页的文件类型（Plain Text / JSON / YAML / TOML / XML / CSV / Markdown / Rust / JS / TS / Python / Shell / HTML / CSS / SQL / INI）或选择“自动检测”；命令面板中也有 `文件类型: ...` 命令。
+- `文件 → 另存为...` 使用系统原生保存对话框，默认定位到当前文件目录或用户主目录。
 
 ## 插件开发（30 行示例）
 

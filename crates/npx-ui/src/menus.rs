@@ -183,6 +183,40 @@ pub fn menu_specs(plugin_commands: &[CommandDescriptor]) -> Vec<MenuSpec> {
             ],
         },
         MenuSpec {
+            label: "语言",
+            entries: vec![
+                item("自动检测", MenuAction::RunCommand("syntax.auto".into())),
+                MenuEntry::Separator,
+                item(
+                    "Plain Text",
+                    MenuAction::RunCommand("syntax.plaintext".into()),
+                ),
+                item("JSON", MenuAction::RunCommand("syntax.json".into())),
+                item("YAML", MenuAction::RunCommand("syntax.yaml".into())),
+                item("TOML", MenuAction::RunCommand("syntax.toml".into())),
+                item("XML", MenuAction::RunCommand("syntax.xml".into())),
+                item("CSV", MenuAction::RunCommand("syntax.csv".into())),
+                MenuEntry::Separator,
+                item("Markdown", MenuAction::RunCommand("syntax.markdown".into())),
+                item("Rust", MenuAction::RunCommand("syntax.rust".into())),
+                item(
+                    "JavaScript",
+                    MenuAction::RunCommand("syntax.javascript".into()),
+                ),
+                item(
+                    "TypeScript",
+                    MenuAction::RunCommand("syntax.typescript".into()),
+                ),
+                item("Python", MenuAction::RunCommand("syntax.python".into())),
+                item("Shell", MenuAction::RunCommand("syntax.shell".into())),
+                MenuEntry::Separator,
+                item("HTML", MenuAction::RunCommand("syntax.html".into())),
+                item("CSS", MenuAction::RunCommand("syntax.css".into())),
+                item("SQL", MenuAction::RunCommand("syntax.sql".into())),
+                item("INI", MenuAction::RunCommand("syntax.ini".into())),
+            ],
+        },
+        MenuSpec {
             label: "工具",
             entries: vec![
                 item(
