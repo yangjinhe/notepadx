@@ -125,7 +125,7 @@ jobs:
           Copy-Item -Recurse sdk, plugins-builtin $stage
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\notepadx-$version-windows-x86_64.zip" -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
           path: dist/*
