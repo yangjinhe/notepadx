@@ -74,22 +74,22 @@ fn platform_config_dir(env_home: Option<&Path>) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("notepadx");
+            PathBuf::from(appdata).join("notepadx")
+        } else if let Some(home) = env_home {
+            home.join(".notepadx")
+        } else {
+            PathBuf::from(".notepadx")
         }
-        if let Some(home) = env_home {
-            return home.join(".notepadx");
-        }
-        return PathBuf::from(".notepadx");
     }
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = env_home {
-            return home
-                .join("Library")
+            home.join("Library")
                 .join("Application Support")
-                .join("NotepadX");
+                .join("NotepadX")
+        } else {
+            PathBuf::from("NotepadX")
         }
-        return PathBuf::from("NotepadX");
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {

@@ -120,9 +120,9 @@ jobs:
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
           $stage = "build-stage\notepadx-$version-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $stage, "dist" | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\notepadx.exe" $stage
-          Copy-Item README.md, LICENSE $stage
-          Copy-Item -Recurse sdk, plugins-builtin $stage
+          Copy-Item -Path "target\${{ matrix.target }}\release\notepadx.exe" -Destination $stage
+          Copy-Item -Path README.md, LICENSE -Destination $stage
+          Copy-Item -Path sdk, plugins-builtin -Destination $stage -Recurse
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\notepadx-$version-windows-x86_64.zip" -Force
 
       - uses: actions/upload-artifact@v4

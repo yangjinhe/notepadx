@@ -2117,18 +2117,15 @@ impl Workspace {
                         .w_full()
                         .justify_end()
                         .gap_2()
-                        .child(
-                            Button::new("diff-reject")
-                                .ghost()
-                                .label("Reject (Esc)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.resolve_pending_diff(false, window, cx);
-                                })),
-                        )
+                        .child(Button::new("diff-reject").ghost().label("Reject").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.resolve_pending_diff(false, window, cx);
+                            }),
+                        ))
                         .child(
                             Button::new("diff-accept")
                                 .primary()
-                                .label("Accept (Enter)")
+                                .label("Accept")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.resolve_pending_diff(true, window, cx);
                                 })),
