@@ -36,10 +36,18 @@ pub struct SessionTabState {
     pub bom: bool,
     pub line_ending: LineEnding,
     pub syntax: SyntaxId,
+    /// 旧会话没有该字段时默认启用自动检测。
+    #[serde(default = "default_auto_syntax")]
+    pub auto_syntax: bool,
     pub dirty: bool,
     pub revision: u64,
     pub cursor: CursorState,
     pub disk_fingerprint: Option<DiskFingerprint>,
+}
+
+/// 会话字段缺省值：默认启用语言自动检测。
+fn default_auto_syntax() -> bool {
+    true
 }
 
 /// 写入 `<root>/manifest.json` 的清单结构。
@@ -113,6 +121,7 @@ impl SessionStore {
                 bom: doc.bom(),
                 line_ending: doc.line_ending(),
                 syntax: doc.syntax().clone(),
+                auto_syntax: doc.is_auto_syntax(),
                 dirty: doc.is_dirty(),
                 revision: doc.revision(),
                 cursor: cursors.get(&doc.id()).copied().unwrap_or_default(),
@@ -190,6 +199,7 @@ impl SessionStore {
                 tab.bom,
                 tab.line_ending,
                 tab.syntax,
+                tab.auto_syntax,
                 tab.dirty,
                 tab.revision,
                 tab.disk_fingerprint,

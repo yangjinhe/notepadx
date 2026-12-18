@@ -15,8 +15,8 @@
 | Cargo Workspace 分层（core / plugin-api / plugin-js / ui / app） | ✅ |
 | 文档模型：多标签、脏状态、`revision` 乐观锁 | ✅ |
 | 文件打开：原生文件选择器（可多选）、拖拽文件到窗口打开、macOS 右键“打开方式”、`--diff`/命令行参数 | ✅ |
-| 标签页：拖动排序、双击标签栏空白处新建、单独关闭 | ✅ |
-| 手动切换文件类型/语法高亮（语言菜单、命令面板） | ✅ |
+| 标签页：拖动排序、双击标签栏空白处新建、单独关闭，关闭未保存标签页前弹出保存/不保存/取消确认 | ✅ |
+| 文件类型默认自动检测（扩展名 + shebang/内容），支持手动切换语法高亮（语言菜单、右键菜单、命令面板） | ✅ |
 | 编码探测与转换：UTF-8(BOM)、UTF-16 LE/BE、GBK/GB18030、Shift-JIS、Big5、Windows-1252 等 | ✅ |
 | 换行符探测、LF/CRLF/CR 切换、保存时按编码/EOL 写回 | ✅ |
 | Session 草稿自动持久化：500ms 防抖 + 原子 `rename` + 崩溃残余 `.tmp` 容错 + 外部修改检测 | ✅ |
@@ -25,7 +25,7 @@
 | 插件协议：`manifest.json`、声明式权限、HTTP 域名白名单（禁用重定向）、`HostBridge` | ✅ |
 | QuickJS 运行时：每插件独立运行时/上下文、32MB 内存上限、死循环超时中断、沙箱测试 | ✅ |
 | 插件热重载、内置 3 款插件（`ai-transform` / `json-yaml-tools` / `text-utils`） | ✅ |
-| GPUI 工作区：标签栏、代码编辑器、侧栏与 Markdown 大纲、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、状态栏 | ✅ |
+| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单）、侧栏与 Markdown 大纲、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、状态栏 | ✅ |
 | 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、多文件） | ✅ |
 | GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |
 | 三端真机 IME 验证、列块编辑、单实例、原生菜单/托盘、安装包签名、AppImage/MSI、设置页与授权弹窗 | ⏳ 见路线图 |
@@ -89,7 +89,9 @@ sudo apt-get install -y \
 
 - 点击工具栏“打开”或菜单 `文件 → 打开...`，使用系统原生文件选择对话框（支持一次选择多个文件）。
 - 直接把文件从 Finder / 资源管理器 / 文件管理器拖到 NotepadX 窗口中即可打开；拖入多个文件会依次打开为新标签页。
-- 通过菜单 `语言` 可手动指定当前标签页的文件类型（Plain Text / JSON / YAML / TOML / XML / CSV / Markdown / Rust / JS / TS / Python / Shell / HTML / CSS / SQL / INI）或选择“自动检测”；命令面板中也有 `文件类型: ...` 命令。
+- 文件类型默认自动检测：优先按扩展名识别；未知扩展名/纯文本会继续按 shebang 与内容特征（JSON、HTML、XML 等）推断，并在输入时持续更新。
+- 通过菜单 `语言`、编辑器右键菜单的 `文件类型` 子菜单或命令面板可手动指定当前标签页的文件类型（Plain Text / JSON / YAML / TOML / XML / CSV / Markdown / Rust / JS / TS / Python / Shell / HTML / CSS / SQL / INI）；选择“自动检测”可恢复自动模式。
+- 关闭有未保存修改的标签页时会弹出确认框，可保存、不保存或取消。
 - `文件 → 另存为...` 使用系统原生保存对话框，默认定位到当前文件目录或用户主目录。
 - `工具 → 对比两个标签页` 会弹出选择框，可任选左右两个标签页进行对比，Diff 视图内也可点击“重新选择”。
 - `插件` 菜单按插件分组（每个插件一个子菜单），插件命令与 `设置...` 放在同一组；设置保存到 `<data_dir>/settings.json` 并立即生效。

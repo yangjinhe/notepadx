@@ -104,6 +104,26 @@ pub struct MenuSpec {
     pub entries: Vec<MenuEntry>,
 }
 
+/// 可手动选择的语言列表；顺序同时用于菜单分组与右键“文件类型”子菜单。
+pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
+    ("syntax.plaintext", "Plain Text"),
+    ("syntax.json", "JSON"),
+    ("syntax.yaml", "YAML"),
+    ("syntax.toml", "TOML"),
+    ("syntax.xml", "XML"),
+    ("syntax.csv", "CSV"),
+    ("syntax.markdown", "Markdown"),
+    ("syntax.rust", "Rust"),
+    ("syntax.javascript", "JavaScript"),
+    ("syntax.typescript", "TypeScript"),
+    ("syntax.python", "Python"),
+    ("syntax.shell", "Shell"),
+    ("syntax.html", "HTML"),
+    ("syntax.css", "CSS"),
+    ("syntax.sql", "SQL"),
+    ("syntax.ini", "INI"),
+];
+
 /// 根据当前已加载插件动态生成菜单规格：每个插件一个子菜单，命令与“设置...”归入各自分组。
 pub fn menu_specs(plugins: &[PluginManifest]) -> Vec<MenuSpec> {
     let mut plugin_entries = vec![
@@ -211,37 +231,20 @@ pub fn menu_specs(plugins: &[PluginManifest]) -> Vec<MenuSpec> {
         },
         MenuSpec {
             label: "语言",
-            entries: vec![
-                item("自动检测", MenuAction::RunCommand("syntax.auto".into())),
-                MenuEntry::Separator,
-                item(
-                    "Plain Text",
-                    MenuAction::RunCommand("syntax.plaintext".into()),
-                ),
-                item("JSON", MenuAction::RunCommand("syntax.json".into())),
-                item("YAML", MenuAction::RunCommand("syntax.yaml".into())),
-                item("TOML", MenuAction::RunCommand("syntax.toml".into())),
-                item("XML", MenuAction::RunCommand("syntax.xml".into())),
-                item("CSV", MenuAction::RunCommand("syntax.csv".into())),
-                MenuEntry::Separator,
-                item("Markdown", MenuAction::RunCommand("syntax.markdown".into())),
-                item("Rust", MenuAction::RunCommand("syntax.rust".into())),
-                item(
-                    "JavaScript",
-                    MenuAction::RunCommand("syntax.javascript".into()),
-                ),
-                item(
-                    "TypeScript",
-                    MenuAction::RunCommand("syntax.typescript".into()),
-                ),
-                item("Python", MenuAction::RunCommand("syntax.python".into())),
-                item("Shell", MenuAction::RunCommand("syntax.shell".into())),
-                MenuEntry::Separator,
-                item("HTML", MenuAction::RunCommand("syntax.html".into())),
-                item("CSS", MenuAction::RunCommand("syntax.css".into())),
-                item("SQL", MenuAction::RunCommand("syntax.sql".into())),
-                item("INI", MenuAction::RunCommand("syntax.ini".into())),
-            ],
+            entries: {
+                let mut entries = vec![
+                    item("自动检测", MenuAction::RunCommand("syntax.auto".into())),
+                    MenuEntry::Separator,
+                ];
+                for (idx, (id, label)) in LANGUAGE_OPTIONS.iter().enumerate() {
+                    // 与旧菜单保持一致：常用数据格式 / 标记与脚本 / 标记与查询语言分三组。
+                    if idx == 6 || idx == 12 {
+                        entries.push(MenuEntry::Separator);
+                    }
+                    entries.push(item(*label, MenuAction::RunCommand((*id).into())));
+                }
+                entries
+            },
         },
         MenuSpec {
             label: "工具",

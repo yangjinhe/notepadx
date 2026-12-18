@@ -8,9 +8,13 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Editor, GutterStyle, Input, InputEvent, InputState, Position};
+use gpui_kit::component::input::{
+    Copy, Cut, Editor, EditorState, GutterStyle, Input, InputEvent, InputState, Paste, Position,
+    Redo, SelectAll, Undo,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, RopeExt as _, Selectable as _, Sizable as _, TitleBar,
@@ -79,6 +83,12 @@ pub struct RunCommand {
 struct CompareDialogState {
     left: DocumentId,
     right: DocumentId,
+}
+
+/// 关闭未保存标签页前的确认弹窗状态。
+struct PendingTabClose {
+    id: DocumentId,
+    title: String,
 }
 
 /// 插件设置弹窗中的单个字段。
@@ -187,6 +197,7 @@ pub struct Workspace {
     // 弹窗状态
     compare_dialog: Option<CompareDialogState>,
     plugin_settings_dialog: Option<PluginSettingsDialog>,
+    pending_tab_close: Option<PendingTabClose>,
 }
 
 impl Workspace {
@@ -414,6 +425,7 @@ impl Workspace {
             settings,
             compare_dialog: None,
             plugin_settings_dialog: None,
+            pending_tab_close: None,
         };
         workspace.ensure_active_editor(window, cx);
         if !initial_open_urls.is_empty() {
@@ -550,6 +562,7 @@ impl Workspace {
             || self.pending_diff.is_some()
             || self.compare_dialog.is_some()
             || self.plugin_settings_dialog.is_some()
+            || self.pending_tab_close.is_some()
             || self.palette.visible
     }
 
@@ -573,12 +586,25 @@ impl Workspace {
         };
         let value = slot.state.read(cx).value().to_string();
         let mut changed = false;
+        let mut syntax_changed: Option<SyntaxId> = None;
         if let Some(doc) = self.documents.get_mut(doc_id) {
+            let old_syntax = doc.syntax().clone();
             let old_rev = doc.revision();
             let new_rev = doc.set_content(value);
             changed = new_rev != old_rev;
+            if doc.syntax() != &old_syntax {
+                syntax_changed = Some(doc.syntax().clone());
+            }
             if let Some(slot_mut) = self.editors.get_mut(&doc_id) {
                 slot_mut.applied_revision = new_rev;
+            }
+        }
+        if let Some(syntax) = syntax_changed {
+            // 自动检测语言随内容变化时同步刷新编辑器高亮器。
+            if let Some(slot) = self.editors.get(&doc_id) {
+                let language = syntax.highlighter_language().to_string();
+                slot.state
+                    .update(cx, |state, cx| state.set_highlighter(language, cx));
             }
         }
         if changed {
@@ -655,10 +681,14 @@ impl Workspace {
         cx.notify();
     }
 
-    fn save_as_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(id) = self.documents.active_id() else {
-            return;
-        };
+    /// 把指定文档另存到路径；`close_after` 为真时保存成功后关闭标签页。
+    fn save_as_path_for(
+        &mut self,
+        id: DocumentId,
+        path: PathBuf,
+        close_after: bool,
+        cx: &mut Context<Self>,
+    ) {
         let result = self
             .documents
             .get_mut(id)
@@ -667,6 +697,10 @@ impl Workspace {
             Some(Ok(())) => {
                 self.status = StatusMessage::success(format!("已另存为 {}", path.display()));
                 self.schedule_autosave(cx);
+                if close_after {
+                    self.force_close_tab(id, cx);
+                    return;
+                }
             }
             Some(Err(err)) => self.status = StatusMessage::error(format!("另存为失败: {err}")),
             None => {}
@@ -719,14 +753,78 @@ impl Workspace {
         self.close_tab_by_id(id, cx);
     }
 
+    /// 关闭标签页；若存在未保存修改则先弹出确认框。
     fn close_tab_by_id(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.documents.get(id) {
+            if doc.is_dirty() {
+                self.pending_tab_close = Some(PendingTabClose {
+                    id,
+                    title: doc.title().to_string(),
+                });
+                cx.notify();
+                return;
+            }
+        }
+        self.force_close_tab(id, cx);
+    }
+
+    /// 跳过确认直接关闭标签页并清理关联编辑器状态。
+    fn force_close_tab(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.documents.close(id);
         self.editors.remove(&id);
+        if self
+            .pending_tab_close
+            .as_ref()
+            .is_some_and(|pending| pending.id == id)
+        {
+            self.pending_tab_close = None;
+        }
         if self.documents.is_empty() {
             self.documents.new_untitled();
         }
         self.schedule_autosave(cx);
         cx.notify();
+    }
+
+    /// 取消关闭未保存标签页，保留当前编辑内容。
+    fn cancel_pending_tab_close(&mut self, cx: &mut Context<Self>) {
+        self.pending_tab_close = None;
+        cx.notify();
+    }
+
+    /// 放弃未保存修改并关闭对应标签页。
+    fn discard_pending_tab_close(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_tab_close.take() {
+            self.force_close_tab(pending.id, cx);
+        }
+    }
+
+    /// 保存未保存标签页后关闭；未命名文档先进入另存为流程。
+    fn save_and_close_pending(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_tab_close.take() else {
+            return;
+        };
+        let id = pending.id;
+        let Some(has_path) = self.documents.get(id).map(|doc| doc.path().is_some()) else {
+            return;
+        };
+        if !has_path {
+            self.save_as_dialog_for(id, true, cx);
+            return;
+        }
+        let result = self.documents.get_mut(id).map(|doc| doc.save());
+        match result {
+            Some(Ok(())) => {
+                self.status = StatusMessage::success("已保存");
+                self.force_close_tab(id, cx);
+            }
+            Some(Err(err)) => {
+                self.status = StatusMessage::error(format!("保存失败: {err}"));
+                self.pending_tab_close = Some(pending);
+                cx.notify();
+            }
+            None => {}
+        }
     }
 
     fn activate_tab_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1097,22 +1195,21 @@ impl Workspace {
             slot.state
                 .update(cx, |state, cx| state.set_highlighter(language, cx));
         }
-        self.status = StatusMessage::success(format!("文件类型已切换为 {label}"));
+        self.status = StatusMessage::success(format!("文件类型已切换为 {label}（手动）"));
         self.schedule_autosave(cx);
         cx.notify();
     }
 
-    /// 根据文件路径/内容重新自动检测文件类型。
+    /// 重新开启自动检测并按当前路径/内容推断文件类型。
     fn auto_detect_syntax(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.documents.active() else {
+        let Some(id) = self.documents.active_id() else {
             return;
         };
-        let id = doc.id();
-        let detected = SyntaxId::detect(doc.path(), doc.content());
+        let Some(doc) = self.documents.get_mut(id) else {
+            return;
+        };
+        let detected = doc.enable_auto_syntax();
         let label = detected.label();
-        if let Some(doc) = self.documents.get_mut(id) {
-            doc.set_syntax(detected.clone());
-        }
         if let Some(slot) = self.editors.get(&id) {
             let language = detected.highlighter_language().to_string();
             slot.state
@@ -1227,7 +1324,19 @@ impl Workspace {
 
     /// 调起平台原生“另存为”对话框，从当前文档路径或主目录开始。
     fn save_as_dialog(&mut self, cx: &mut Context<Self>) {
-        let (directory, suggested_name) = match self.documents.active() {
+        if let Some(id) = self.documents.active_id() {
+            self.save_as_dialog_for(id, false, cx);
+        }
+    }
+
+    /// 为指定文档打开另存为对话框；`close_after` 为真时保存成功后关闭该标签页。
+    fn save_as_dialog_for(
+        &mut self,
+        doc_id: DocumentId,
+        close_after: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (directory, suggested_name) = match self.documents.get(doc_id) {
             Some(doc) => {
                 let dir = doc
                     .path()
@@ -1249,7 +1358,9 @@ impl Workspace {
         let receiver = cx.prompt_for_new_path(&directory, Some(&suggested_name));
         cx.spawn(async move |weak, cx| match receiver.await {
             Ok(Ok(Some(path))) => {
-                let _ = weak.update(cx, |this, cx| this.save_as_path(path, cx));
+                let _ = weak.update(cx, |this, cx| {
+                    this.save_as_path_for(doc_id, path, close_after, cx);
+                });
             }
             Ok(Ok(None)) => {}
             Ok(Err(err)) => {
@@ -2279,7 +2390,8 @@ impl Workspace {
             .min_h(px(0.))
             .overflow_hidden()
             .bg(cx.theme().background)
-            .child(
+            .child({
+                let menu_state = slot.state.clone();
                 Editor::new(&slot.state)
                     .bordered(false)
                     .size_full()
@@ -2288,8 +2400,11 @@ impl Workspace {
                             .with_line_number_color(cx.theme().muted_foreground)
                             .with_active_line_number_color(cx.theme().foreground)
                             .with_line_number_font_size(px(12.)),
-                    ),
-            );
+                    )
+                    .context_menu(move |menu, _window, cx| {
+                        build_editor_context_menu(&menu_state, menu, cx)
+                    })
+            });
 
         let container = h_flex()
             .w_full()
@@ -2420,11 +2535,16 @@ impl Workspace {
             .documents
             .active()
             .map(|d| {
+                let syntax_label = if d.is_auto_syntax() {
+                    format!("{} · 自动", d.syntax().label())
+                } else {
+                    d.syntax().label()
+                };
                 (
                     d.encoding().name().to_string(),
                     if d.bom() { "BOM" } else { "无 BOM" },
                     d.line_ending().label(),
-                    d.syntax().label(),
+                    syntax_label,
                     if d.is_dirty() {
                         "已修改"
                     } else {
@@ -2437,7 +2557,7 @@ impl Workspace {
                     "UTF-8".into(),
                     "无 BOM",
                     "LF",
-                    "Plain Text".into(),
+                    "Plain Text · 自动".into(),
                     "已保存",
                 )
             });
@@ -2757,6 +2877,46 @@ impl Workspace {
                             })),
                     ),
             );
+            layers.push(backdrop().child(panel).into_any_element());
+        }
+
+        if let Some(pending) = &self.pending_tab_close {
+            let title = pending.title.clone();
+            let panel = modal_panel(cx, 460.)
+                .child(Label::new("未保存的更改").text_lg())
+                .child(
+                    Label::new(format!("“{title}” 有未保存的更改。\n关闭前是否保存？")).text_sm(),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("close-tab-cancel")
+                                .ghost()
+                                .label("取消")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.cancel_pending_tab_close(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("close-tab-discard")
+                                .ghost()
+                                .label("不保存")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.discard_pending_tab_close(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("close-tab-save")
+                                .primary()
+                                .label("保存")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.save_and_close_pending(cx);
+                                })),
+                        ),
+                );
             layers.push(backdrop().child(panel).into_any_element());
         }
 
@@ -3255,6 +3415,57 @@ impl Render for Workspace {
             .child(self.render_status_bar(cx))
             .children(overlay_layers)
     }
+}
+
+/// 为编辑器右键菜单构造一个触发命令注册表项的动作。
+fn context_menu_command(id: &str) -> Box<dyn gpui_kit::Action> {
+    Box::new(RunCommand { id: id.to_string() })
+}
+
+/// 构造编辑器自定义右键菜单：保留撤销/剪切/复制/粘贴/全选，并补充查找、保存与文本工具。
+fn build_editor_context_menu(
+    state: &Entity<EditorState>,
+    menu: NativeMenu,
+    cx: &mut App,
+) -> NativeMenu {
+    let (capabilities, is_empty) = {
+        let state = state.read(cx);
+        (state.context_menu_capabilities(), state.value().is_empty())
+    };
+    let editable = capabilities.is_editable();
+    let copyable = capabilities.is_copyable();
+
+    let mut language_menu = NativeMenu::new().menu("自动检测", context_menu_command("syntax.auto"));
+    language_menu = language_menu.separator();
+    for (idx, (id, label)) in menus::LANGUAGE_OPTIONS.iter().enumerate() {
+        if idx == 6 || idx == 12 {
+            language_menu = language_menu.separator();
+        }
+        language_menu = language_menu.menu(*label, context_menu_command(id));
+    }
+
+    menu.menu_with_disabled("撤销", !editable, Box::new(Undo))
+        .menu_with_disabled("重做", !editable, Box::new(Redo))
+        .separator()
+        .menu_with_disabled("剪切", !(editable && copyable), Box::new(Cut))
+        .menu_with_disabled("复制", !copyable, Box::new(Copy))
+        .menu_with_disabled("粘贴", !editable, Box::new(Paste))
+        .menu_with_disabled("全选", is_empty, Box::new(SelectAll))
+        .separator()
+        .menu("查找/替换...", context_menu_command("edit.find"))
+        .menu("保存", context_menu_command("file.save"))
+        .menu("另存为...", context_menu_command("file.save_as"))
+        .separator()
+        .submenu(
+            "文本工具",
+            NativeMenu::new()
+                .menu("格式化 JSON", context_menu_command("tools.json_format"))
+                .menu("排序行", context_menu_command("tools.sort_lines"))
+                .menu("行去重", context_menu_command("tools.dedupe_lines")),
+        )
+        .submenu("文件类型", language_menu)
+        .separator()
+        .menu("关闭标签页", context_menu_command("tab.close"))
 }
 
 /// 把命令注册表中的分类名转换为界面语言。

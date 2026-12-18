@@ -230,12 +230,26 @@ impl SyntaxId {
     }
 
     /// 综合路径、shebang 与内容首字符推断语法。
+    ///
+    /// 未知扩展名（如 `.log`/`.txt`）也会尝试按内容识别，避免把含 JSON/HTML
+    /// 的普通文本文件误判为 Plain Text。
     pub fn detect(path: Option<&Path>, content: &str) -> Self {
-        if let Some(path) = path {
-            let by_path = Self::from_path(path);
-            if by_path != Self::PlainText {
-                return by_path;
-            }
+        let by_path = path.map(Self::from_path).unwrap_or(Self::PlainText);
+        if !matches!(by_path, Self::PlainText | Self::Other(_)) {
+            return by_path;
+        }
+        if let Some(by_content) = Self::detect_from_content(content) {
+            return by_content;
+        }
+        by_path
+    }
+
+    /// 仅根据内容特征推断语言；无法判断时返回 `None`。
+    fn detect_from_content(content: &str) -> Option<Self> {
+        // 超大文件每次按键都做完整解析代价过高，内容探测设定上限。
+        const MAX_DETECT_BYTES: usize = 1024 * 1024;
+        if content.is_empty() || content.len() > MAX_DETECT_BYTES {
+            return None;
         }
         if content.starts_with("#!") {
             let first_line = content
@@ -244,25 +258,36 @@ impl SyntaxId {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             if first_line.contains("python") {
-                return Self::Python;
+                return Some(Self::Python);
             }
             if first_line.contains("node") {
-                return Self::JavaScript;
+                return Some(Self::JavaScript);
             }
             if first_line.contains("bash")
                 || first_line.contains("sh")
                 || first_line.contains("zsh")
             {
-                return Self::Shell;
+                return Some(Self::Shell);
             }
         }
         let trimmed = content.trim_start();
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
             && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
         {
-            return Self::Json;
+            return Some(Self::Json);
         }
-        Self::PlainText
+        let lower_head: String = trimmed
+            .chars()
+            .take(64)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if lower_head.starts_with("<!doctype html") || lower_head.starts_with("<html") {
+            return Some(Self::Html);
+        }
+        if lower_head.starts_with("<?xml") {
+            return Some(Self::Xml);
+        }
+        None
     }
 }
 
@@ -299,6 +324,8 @@ pub struct Document {
     bom: bool,
     line_ending: LineEnding,
     syntax: SyntaxId,
+    /// 是否处于“自动检测语言”模式；手动选择语言后关闭，选择自动检测后重新开启。
+    auto_syntax: bool,
     dirty: bool,
     /// 每次内容/编码/EOL 变化递增，供插件异步写回做乐观锁校验。
     revision: u64,
@@ -318,6 +345,7 @@ impl Document {
             bom: false,
             line_ending: LineEnding::Lf,
             syntax: SyntaxId::PlainText,
+            auto_syntax: true,
             dirty: false,
             revision: 0,
             saved_revision: 0,
@@ -347,6 +375,7 @@ impl Document {
             bom: detected.bom,
             line_ending,
             syntax,
+            auto_syntax: true,
             dirty: false,
             revision: 0,
             saved_revision: 0,
@@ -365,11 +394,12 @@ impl Document {
         bom: bool,
         line_ending: LineEnding,
         syntax: SyntaxId,
+        auto_syntax: bool,
         dirty: bool,
         revision: u64,
         disk_fingerprint: Option<DiskFingerprint>,
     ) -> Self {
-        let syntax = if syntax == SyntaxId::PlainText {
+        let syntax = if auto_syntax {
             SyntaxId::detect(path.as_deref(), &content_lf)
         } else {
             syntax
@@ -383,6 +413,7 @@ impl Document {
             bom,
             line_ending,
             syntax,
+            auto_syntax,
             dirty,
             revision,
             saved_revision: if dirty {
@@ -439,6 +470,11 @@ impl Document {
         &self.syntax
     }
 
+    /// 当前是否启用语言自动检测。
+    pub fn is_auto_syntax(&self) -> bool {
+        self.auto_syntax
+    }
+
     /// 是否存在未保存修改。
     pub fn is_dirty(&self) -> bool {
         self.dirty
@@ -466,7 +502,7 @@ impl Document {
             self.content = LineEnding::to_lf(&new_content).into_owned();
             self.dirty = true;
             self.revision = self.revision.saturating_add(1);
-            if self.syntax == SyntaxId::PlainText {
+            if self.auto_syntax {
                 self.syntax = SyntaxId::detect(self.path.as_deref(), &self.content);
             }
         }
@@ -519,14 +555,24 @@ impl Document {
         self.dirty = false;
         self.revision = self.revision.saturating_add(1);
         self.saved_revision = self.revision;
-        self.syntax = SyntaxId::detect(self.path.as_deref(), &self.content);
+        if self.auto_syntax {
+            self.syntax = SyntaxId::detect(self.path.as_deref(), &self.content);
+        }
         self.disk_fingerprint = disk_fingerprint(path);
         Ok(())
     }
 
-    /// 手动切换语法高亮；不改变脏状态。
+    /// 手动切换语法高亮；不改变脏状态，并关闭自动检测以免后续输入覆盖选择。
     pub fn set_syntax(&mut self, syntax: SyntaxId) {
         self.syntax = syntax;
+        self.auto_syntax = false;
+    }
+
+    /// 开启语言自动检测并按当前路径/内容立即重新推断语法。
+    pub fn enable_auto_syntax(&mut self) -> SyntaxId {
+        self.auto_syntax = true;
+        self.syntax = SyntaxId::detect(self.path.as_deref(), &self.content);
+        self.syntax.clone()
     }
 
     /// 生成待写入磁盘的字节（应用当前 EOL 与编码/BOM）。
@@ -554,7 +600,7 @@ impl Document {
         self.dirty = false;
         self.saved_revision = self.revision;
         self.disk_fingerprint = disk_fingerprint(&path);
-        if self.syntax == SyntaxId::PlainText {
+        if self.auto_syntax {
             self.syntax = SyntaxId::detect(Some(&path), &self.content);
         }
         Ok(())
@@ -829,5 +875,30 @@ mod tests {
         );
         assert_eq!(SyntaxId::detect(None, "{\"a\": 1}"), SyntaxId::Json);
         assert_eq!(SyntaxId::detect(None, "just text"), SyntaxId::PlainText);
+        // 未知扩展名也应按内容识别，而不是直接当作 Other。
+        assert_eq!(
+            SyntaxId::detect(Some(Path::new("notes.log")), "{\"a\": 1}"),
+            SyntaxId::Json
+        );
+        assert_eq!(
+            SyntaxId::detect(Some(Path::new("notes.log")), "<!DOCTYPE html><html></html>"),
+            SyntaxId::Html
+        );
+    }
+
+    #[test]
+    fn auto_syntax_follows_content_until_manual_override() {
+        let mut doc = Document::new_untitled(1);
+        assert!(doc.is_auto_syntax());
+        doc.set_content("{\"a\": 1}");
+        assert_eq!(doc.syntax(), &SyntaxId::Json);
+
+        doc.set_syntax(SyntaxId::Python);
+        assert!(!doc.is_auto_syntax());
+        doc.set_content("[1, 2]");
+        assert_eq!(doc.syntax(), &SyntaxId::Python);
+
+        assert_eq!(doc.enable_auto_syntax(), SyntaxId::Json);
+        assert!(doc.is_auto_syntax());
     }
 }
