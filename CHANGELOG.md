@@ -2,7 +2,7 @@
 
 ## 未发布
 
-- 新增 NotepadX 应用图标（采用 AI 设计的 N+书本+代码+星芒图标，已裁剪为透明圆角方形），用于标题栏 Logo、Linux 桌面图标、macOS AppIcon、Windows exe 资源图标
+- 新增 NotepadX 应用图标（AI 设计的文档 + N + 代码符号图标，已裁剪去除背景并居中适配为透明方形），用于标题栏 Logo、Linux 桌面图标、macOS AppIcon、Windows exe 资源图标
 - Markdown 视图改为源码 / 预览 / 分栏三种模式，可通过工具栏按钮、`视图` 菜单或命令面板切换
 - 分栏模式改用可拖动分隔条，支持左右拖动调整编辑区与预览区宽度，并保留拖动后的比例
 - 快捷键 `Ctrl/Cmd + Shift + M` 改为循环切换 Markdown 三种视图模式
