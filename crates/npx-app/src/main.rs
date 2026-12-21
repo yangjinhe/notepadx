@@ -2,6 +2,7 @@
 
 mod cli;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,28 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{px, AppContext as _, Size, TaskExt as _, WindowOptions};
 use npx_ui::workspace::BootConfig;
 use npx_ui::Workspace;
+
+/// 在 GPUI 内置图标资源之上附加应用自己的图片资源（标题栏 Logo）。
+struct AppAssets;
+
+impl gpui_kit::AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == "icons/app-logo.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/icons/app-logo.png"
+            ))));
+        }
+        gpui_kit::assets::AllAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+        let mut items = gpui_kit::assets::AllAssets.list(path)?;
+        if "icons/app-logo.png".starts_with(path) {
+            items.push("icons/app-logo.png".into());
+        }
+        Ok(items)
+    }
+}
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -50,7 +73,7 @@ fn main() -> ExitCode {
         open_urls,
     };
 
-    let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    let application = gpui_kit::application().with_assets(AppAssets);
     application.on_open_urls(move |urls| {
         if let Ok(mut guard) = open_urls_for_cb.lock() {
             guard.extend(urls);

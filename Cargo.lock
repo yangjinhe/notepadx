@@ -4280,6 +4280,7 @@ dependencies = [
 name = "npx-app"
 version = "0.1.5"
 dependencies = [
+ "embed-resource",
  "gpui-kit",
  "npx-core",
  "npx-ui",

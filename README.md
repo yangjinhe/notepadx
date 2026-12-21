@@ -1,5 +1,7 @@
 # NotepadX
 
+<p align="center"><img src="assets/icons/app-icon.png" width="128" alt="NotepadX icon"></p>
+
 面向 AI 时代的现代跨平台轻量级文本工作台（Notepad++ 灵魂 + GPUI 现代界面 + QuickJS 插件体系）。
 
 - 技术栈：**Rust + GPUI (`gpui-component`) + `rquickjs`**

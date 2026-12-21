@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "NotepadX desktop application entry point"
+build = "build.rs"
 
 [[bin]]
 name = "notepadx"
@@ -16,6 +17,9 @@ path = "src/main.rs"
 gpui-kit.workspace = true
 npx-core = { path = "../npx-core" }
 npx-ui = { path = "../npx-ui" }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -22,7 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, relative, rgba, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
+    div, img, px, relative, rgba, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
     ExternalPaths, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
     PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -2130,7 +2130,7 @@ impl Workspace {
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(IconName::FileText)
+                        .child(img("icons/app-logo.png").size(px(18.)).rounded(px(4.)))
                         .child(
                             Label::new("NotePadX")
                                 .text_sm()
