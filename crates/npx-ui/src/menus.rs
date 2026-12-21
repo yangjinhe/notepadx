@@ -10,8 +10,7 @@ use npx_plugin_api::PluginManifest;
 use crate::workspace::{
     CloseTabAction, CompareTabsAction, FindNextAction, NewTabAction, NoopAction, OpenFileAction,
     OpenRecentFile, QuitAction, ReloadPluginsAction, ReplaceAllAction, RunCommand, SaveFileAction,
-    SaveFileAsAction, ShowAboutAction, ToggleFindAction, ToggleMarkdownPreviewAction,
-    TogglePaletteAction, ToggleSidebarAction,
+    SaveFileAsAction, ShowAboutAction, ToggleFindAction, TogglePaletteAction, ToggleSidebarAction,
 };
 
 /// 菜单项触发的动作（用于生成 GPUI Action）。
@@ -25,7 +24,6 @@ pub enum MenuAction {
     Find,
     Palette,
     ToggleSidebar,
-    ToggleMarkdownPreview,
     CompareTabs,
     ReloadPlugins,
     FindNext,
@@ -52,7 +50,6 @@ impl MenuAction {
             MenuAction::Find => Box::new(ToggleFindAction),
             MenuAction::Palette => Box::new(TogglePaletteAction),
             MenuAction::ToggleSidebar => Box::new(ToggleSidebarAction),
-            MenuAction::ToggleMarkdownPreview => Box::new(ToggleMarkdownPreviewAction),
             MenuAction::CompareTabs => Box::new(CompareTabsAction),
             MenuAction::ReloadPlugins => Box::new(ReloadPluginsAction),
             MenuAction::FindNext => Box::new(FindNextAction),
@@ -245,7 +242,19 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
             label: "视图",
             entries: vec![
                 item("显示/隐藏侧边栏", MenuAction::ToggleSidebar),
-                item("Markdown 分屏预览", MenuAction::ToggleMarkdownPreview),
+                MenuEntry::Separator,
+                item(
+                    "Markdown: 源码模式",
+                    MenuAction::RunCommand("view.markdown_source".into()),
+                ),
+                item(
+                    "Markdown: 预览模式",
+                    MenuAction::RunCommand("view.markdown_preview".into()),
+                ),
+                item(
+                    "Markdown: 分栏模式",
+                    MenuAction::RunCommand("view.markdown_split".into()),
+                ),
                 MenuEntry::Separator,
                 item("命令面板...", MenuAction::Palette),
             ],
@@ -311,7 +320,6 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                 ),
                 MenuEntry::Separator,
                 item("对比两个标签页", MenuAction::CompareTabs),
-                item("Markdown 分屏预览", MenuAction::ToggleMarkdownPreview),
             ],
         },
         MenuSpec {
@@ -477,5 +485,21 @@ mod tests {
             entry,
             MenuEntry::Item { label, action } if label.contains("暂无") && *action == MenuAction::Noop
         )));
+    }
+    #[test]
+    fn view_menu_exposes_markdown_modes() {
+        let specs = menu_specs(&[], &[]);
+        let view = specs.iter().find(|spec| spec.label == "视图").unwrap();
+        for id in [
+            "view.markdown_source",
+            "view.markdown_preview",
+            "view.markdown_split",
+        ] {
+            assert!(view.entries.iter().any(|entry| matches!(
+                entry,
+                MenuEntry::Item { action, .. }
+                    if *action == MenuAction::RunCommand(id.into())
+            )));
+        }
     }
 }

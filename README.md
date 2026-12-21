@@ -25,7 +25,7 @@
 | 插件协议：`manifest.json`、声明式权限、HTTP 域名白名单（禁用重定向）、`HostBridge` | ✅ |
 | QuickJS 运行时：每插件独立运行时/上下文、32MB 内存上限、死循环超时中断、沙箱测试 | ✅ |
 | 插件热重载、内置 3 款插件（`ai-transform` / `json-yaml-tools` / `text-utils`） | ✅ |
-| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单）、侧栏与 Markdown 大纲、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、状态栏 | ✅ |
+| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单）、侧栏与 Markdown 大纲、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、状态栏 | ✅ |
 | 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、多文件） | ✅ |
 | GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |
 | 三端真机 IME 验证、列块编辑、单实例、原生菜单/托盘、安装包签名、AppImage/MSI、设置页与授权弹窗 | ⏳ 见路线图 |
@@ -70,7 +70,7 @@ sudo apt-get install -y \
 | `Ctrl/Cmd + Shift + P` | 命令面板（内置命令 + 插件命令） |
 | `Ctrl/Cmd + Shift + B` | 显示/隐藏侧边栏（标签、Markdown 大纲、插件） |
 | `Ctrl + Shift + D` | 对比两个标签页 |
-| `Ctrl + Shift + M` | Markdown 分屏预览 |
+| `Ctrl + Shift + M` | Markdown 循环切换源码/分栏/预览模式 |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | 切换标签页 |
 | `F3` | 查找下一个 |
 
@@ -91,6 +91,7 @@ sudo apt-get install -y \
 - 直接把文件从 Finder / 资源管理器 / 文件管理器拖到 NotepadX 窗口中即可打开；拖入多个文件会依次打开为新标签页。
 - 文件类型默认自动检测：优先按扩展名识别；未知扩展名/纯文本会继续按 shebang 与内容特征（JSON、HTML、XML 等）推断，并在输入时持续更新。
 - 通过菜单 `语言`、编辑器右键菜单的 `文件类型` 子菜单或命令面板可手动指定当前标签页的文件类型（Plain Text / JSON / YAML / TOML / XML / CSV / Markdown / Rust / JS / TS / Python / Shell / HTML / CSS / SQL / INI）；选择“自动检测”可恢复自动模式。
+- Markdown 文档支持源码、预览、分栏三种视图模式：可通过工具栏模式按钮、`视图` 菜单或命令面板切换；分栏模式拖动中间分隔条可调整左右宽度。
 - 关闭有未保存修改的标签页时会弹出确认框，可保存、不保存或取消。
 - `文件 → 最近打开` 子菜单保留最近 12 个打开/另存的文件（最新在前、自动去重），支持一键重新打开与清除记录，持久化到 `<data_dir>/recent_files.json`。
 - `文件 → 另存为...` 使用系统原生保存对话框，默认定位到当前文件目录或用户主目录。

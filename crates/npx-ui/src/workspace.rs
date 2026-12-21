@@ -15,6 +15,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::native_menu::NativeMenu;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, ResizableState};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, RopeExt as _, Selectable as _, Sizable as _, TitleBar,
@@ -85,6 +86,29 @@ pub struct RunCommand {
 #[action(namespace = notepadx, no_json)]
 pub struct OpenRecentFile {
     pub path: String,
+}
+
+/// Markdown 文档视图模式：源码 / 只读预览 / 可拖动分栏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum MarkdownViewMode {
+    /// 仅显示源码编辑器。
+    #[default]
+    Source,
+    /// 仅显示渲染后的只读预览。
+    Preview,
+    /// 左侧源码编辑器 + 右侧预览，可拖动分隔条调整宽度。
+    Split,
+}
+
+impl MarkdownViewMode {
+    /// 快捷键切换顺序：源码 → 分栏 → 预览 → 源码。
+    fn next(self) -> Self {
+        match self {
+            Self::Source => Self::Split,
+            Self::Split => Self::Preview,
+            Self::Preview => Self::Source,
+        }
+    }
 }
 
 /// 最近打开文件列表最大保留数量。
@@ -185,7 +209,10 @@ pub struct Workspace {
     pending_pick: Option<PendingPick>,
     pending_diff: Option<PendingDiffProposal>,
     show_sidebar: bool,
-    show_markdown_preview: bool,
+    /// 当前工作区的 Markdown 视图模式（非 Markdown 文档始终按源码渲染）。
+    markdown_view_mode: MarkdownViewMode,
+    /// 分栏模式下的左右面板状态，切换模式后保留上次拖动比例。
+    markdown_split_state: Entity<ResizableState>,
     show_about: bool,
     side_by_side_diff: Option<SideBySideDiffView>,
     status: StatusMessage,
@@ -414,6 +441,7 @@ impl Workspace {
         );
 
         let recent_files = load_recent_files(&boot.data_dir);
+        let markdown_split_state = cx.new(|_| ResizableState::default());
         let mut workspace = Self {
             documents,
             editors: HashMap::new(),
@@ -428,7 +456,8 @@ impl Workspace {
             pending_pick: None,
             pending_diff: None,
             show_sidebar: false,
-            show_markdown_preview: false,
+            markdown_view_mode: MarkdownViewMode::Source,
+            markdown_split_state,
             show_about: false,
             side_by_side_diff,
             status,
@@ -1008,18 +1037,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 快捷键循环切换 Markdown 视图模式（源码 → 分栏 → 预览 → 源码）。
     fn toggle_markdown_preview(&mut self, cx: &mut Context<Self>) {
+        self.set_markdown_view_mode(self.markdown_view_mode.next(), cx);
+    }
+
+    /// 设置 Markdown 视图模式；非 Markdown 文档给出提示且不改变状态。
+    fn set_markdown_view_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
         let is_markdown = self
             .documents
             .active()
             .map(|d| matches!(d.syntax(), SyntaxId::Markdown))
             .unwrap_or(false);
         if !is_markdown {
-            self.status = StatusMessage::info("当前文档不是 Markdown，无法分屏预览");
+            self.status = StatusMessage::info("当前文档不是 Markdown，无法切换预览模式");
             cx.notify();
             return;
         }
-        self.show_markdown_preview = !self.show_markdown_preview;
+        self.markdown_view_mode = mode;
         cx.notify();
     }
 
@@ -1055,7 +1090,7 @@ impl Workspace {
                 a.content(),
                 b.content(),
             ));
-            self.show_markdown_preview = false;
+            self.markdown_view_mode = MarkdownViewMode::Source;
             self.status = StatusMessage::info(format!("正在对比: {} ↔ {}", a.title(), b.title()));
             cx.notify();
         } else {
@@ -1644,6 +1679,9 @@ impl Workspace {
             "tools.json_format" => self.apply_text_tool("json_format", cx),
             "tools.sort_lines" => self.apply_text_tool("sort_lines", cx),
             "tools.dedupe_lines" => self.apply_text_tool("dedupe_lines", cx),
+            "view.markdown_source" => self.set_markdown_view_mode(MarkdownViewMode::Source, cx),
+            "view.markdown_preview" => self.set_markdown_view_mode(MarkdownViewMode::Preview, cx),
+            "view.markdown_split" => self.set_markdown_view_mode(MarkdownViewMode::Split, cx),
             "diff.compare_tabs" => self.compare_tabs(cx),
             "plugins.reload" => self.reload_plugins(cx),
             other => {
@@ -1872,7 +1910,7 @@ impl Workspace {
                         &left,
                         &right,
                     ));
-                    self.show_markdown_preview = false;
+                    self.markdown_view_mode = MarkdownViewMode::Source;
                     let _ = reply.send(Ok(()));
                 }
                 BridgeRequest::Prompt { options, reply } => {
@@ -2133,6 +2171,11 @@ impl Workspace {
             menus::menu_specs(&self.plugins.plugins(), &self.recent_files)
         };
         let has_menu_buttons = !specs.is_empty();
+        let active_is_markdown = self
+            .documents
+            .active()
+            .map(|doc| matches!(doc.syntax(), SyntaxId::Markdown))
+            .unwrap_or(false);
         let menu_buttons: Vec<AnyElement> = specs
             .into_iter()
             .map(|spec| {
@@ -2212,11 +2255,33 @@ impl Workspace {
                 icon_btn("tb-diff", IconName::FileDiff, "对比两个标签页")
                     .on_click(cx.listener(|this, _, _window, cx| this.compare_tabs(cx))),
             )
-            .child(
-                icon_btn("tb-md", IconName::BookOpen, "Markdown 分屏预览")
-                    .selected(self.show_markdown_preview)
-                    .on_click(cx.listener(|this, _, _window, cx| this.toggle_markdown_preview(cx))),
-            )
+            .when(active_is_markdown, |this| {
+                this.child(
+                    icon_btn("tb-md-source", IconName::Code, "Markdown: 源码模式")
+                        .selected(self.markdown_view_mode == MarkdownViewMode::Source)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.set_markdown_view_mode(MarkdownViewMode::Source, cx)
+                        })),
+                )
+                .child(
+                    icon_btn("tb-md-preview", IconName::Eye, "Markdown: 预览模式")
+                        .selected(self.markdown_view_mode == MarkdownViewMode::Preview)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.set_markdown_view_mode(MarkdownViewMode::Preview, cx)
+                        })),
+                )
+                .child(
+                    icon_btn(
+                        "tb-md-split",
+                        IconName::Columns2,
+                        "Markdown: 分栏模式（可拖动分隔条）",
+                    )
+                    .selected(self.markdown_view_mode == MarkdownViewMode::Split)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.set_markdown_view_mode(MarkdownViewMode::Split, cx)
+                    })),
+                )
+            })
             .child(
                 icon_btn("tb-sidebar", IconName::PanelLeft, "显示/隐藏侧边栏")
                     .selected(self.show_sidebar)
@@ -2465,7 +2530,13 @@ impl Workspace {
         let Some(doc) = self.documents.get(doc_id) else {
             return div().size_full().child("没有打开的文档").into_any_element();
         };
-        let preview = self.show_markdown_preview && matches!(doc.syntax(), SyntaxId::Markdown);
+        // 非 Markdown 文档始终只渲染源码编辑器，忽略工作区的 Markdown 视图模式。
+        let mode = if matches!(doc.syntax(), SyntaxId::Markdown) {
+            self.markdown_view_mode
+        } else {
+            MarkdownViewMode::Source
+        };
+        let content = doc.content().to_string();
         let Some(slot) = self.editors.get(&doc_id) else {
             return div()
                 .size_full()
@@ -2473,9 +2544,8 @@ impl Workspace {
                 .child("正在初始化编辑器...")
                 .into_any_element();
         };
-        let editor_view = div()
-            .flex_1()
-            .h_full()
+        let editor_pane = div()
+            .size_full()
             .min_w(px(0.))
             .min_h(px(0.))
             .overflow_hidden()
@@ -2496,42 +2566,97 @@ impl Workspace {
                     })
             });
 
-        let container = h_flex()
+        let outer = h_flex()
             .w_full()
             .flex_1()
+            .min_w(px(0.))
             .min_h(px(0.))
             .items_stretch()
             .overflow_hidden();
-        if preview {
-            let content = doc.content().to_string();
-            container
-                .child(editor_view)
+        match mode {
+            MarkdownViewMode::Source => outer
                 .child(
-                    v_flex()
-                        .w(relative(0.45))
+                    div()
+                        .flex_1()
                         .h_full()
-                        .flex_none()
                         .min_w(px(0.))
                         .min_h(px(0.))
-                        .border_l_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().sidebar)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .id("markdown-preview-scroll")
-                                .flex_1()
-                                .min_h(px(0.))
-                                .overflow_y_scroll()
-                                .px(px(24.))
-                                .py(px(16.))
-                                .child(preview_element(format!("md-preview-{doc_id}"), &content)),
-                        ),
+                        .child(editor_pane),
                 )
-                .into_any_element()
-        } else {
-            container.child(editor_view).into_any_element()
+                .into_any_element(),
+            MarkdownViewMode::Preview => outer
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .min_w(px(0.))
+                        .min_h(px(0.))
+                        .child(self.render_markdown_preview_pane(doc_id, &content, false, cx)),
+                )
+                .into_any_element(),
+            MarkdownViewMode::Split => {
+                outer
+                    .child(
+                        div().flex_1().h_full().min_w(px(0.)).min_h(px(0.)).child(
+                            // 使用 gpui-component 的可拖动分隔条；两侧面板记录上次拖动后的比例。
+                            h_resizable("markdown-split")
+                                .with_state(&self.markdown_split_state)
+                                .child(
+                                    resizable_panel()
+                                        .size(px(550.))
+                                        .size_range(px(240.)..px(4000.))
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .min_w(px(0.))
+                                                .min_h(px(0.))
+                                                .overflow_hidden()
+                                                .child(editor_pane),
+                                        ),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(px(450.))
+                                        .size_range(px(200.)..px(4000.))
+                                        .child(self.render_markdown_preview_pane(
+                                            doc_id, &content, true, cx,
+                                        )),
+                                ),
+                        ),
+                    )
+                    .into_any_element()
+            }
         }
+    }
+
+    /// 渲染只读的 Markdown 预览窗格；`bordered` 在分栏时绘制左侧分隔线。
+    fn render_markdown_preview_pane(
+        &self,
+        doc_id: DocumentId,
+        content: &str,
+        bordered: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .overflow_hidden()
+            .bg(cx.theme().sidebar)
+            .when(bordered, |this| {
+                this.border_l_1().border_color(cx.theme().border)
+            })
+            .child(
+                div()
+                    .id("markdown-preview-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(24.))
+                    .py(px(16.))
+                    .child(preview_element(format!("md-preview-{doc_id}"), content)),
+            )
+            .into_any_element()
     }
 
     fn render_diff_area(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3763,6 +3888,14 @@ impl HostBridge for FailingHostBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_view_mode_cycles_through_all_modes() {
+        assert_eq!(MarkdownViewMode::default(), MarkdownViewMode::Source);
+        assert_eq!(MarkdownViewMode::Source.next(), MarkdownViewMode::Split);
+        assert_eq!(MarkdownViewMode::Split.next(), MarkdownViewMode::Preview);
+        assert_eq!(MarkdownViewMode::Preview.next(), MarkdownViewMode::Source);
+    }
 
     #[test]
     fn maps_file_type_keys() {
