@@ -177,10 +177,54 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
-          path: artifacts
+          path: dist
+          merge-multiple: true
+      - name: Compose release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          notes="release-notes.md"
+          # 提取 CHANGELOG 中与 tag 对应的版本段落（兼容 v0.1.7 / 0.1.7 两种标题）。
+          awk -v v="$version" '
+            /^## / {
+              if (capture) exit
+              heading = $2
+              sub(/^v/, "", heading)
+              if (heading == v) capture = 1
+              next
+            }
+            capture { print }
+          ' CHANGELOG.md > "$notes"
+          # 去掉段落开头空行，保留结尾换行。
+          sed -i '/./,$!d' "$notes"
+          if [ ! -s "$notes" ]; then
+            printf 'NotepadX %s\n\n详见仓库中的 CHANGELOG.md。\n' "$GITHUB_REF_NAME" > "$notes"
+          fi
+          cat >> "$notes" <<EOF
+
+          ## 下载说明
+
+          - **Linux x86_64**：\`notepadx-${version}-linux-x86_64.tar.gz\`
+          - **macOS Apple Silicon**：\`notepadx-${version}-macos-arm64.dmg\` / \`notepadx-${version}-macos-arm64.zip\`
+          - **macOS Intel**：\`notepadx-${version}-macos-x86_64.dmg\` / \`notepadx-${version}-macos-x86_64.zip\`
+          - **Windows x86_64**：\`notepadx-${version}-windows-x86_64.zip\`
+          EOF
+          prev="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          if [ -n "$prev" ]; then
+            printf '\n**Full Changelog**：https://github.com/%s/compare/%s...%s\n' \
+              "$GITHUB_REPOSITORY" "$prev" "$GITHUB_REF_NAME" >> "$notes"
+          fi
+          echo '--- release notes ---'
+          cat "$notes"
       - uses: softprops/action-gh-release@v3
         with:
-          files: artifacts/**/*
-          generate_release_notes: true
+          name: "NotepadX ${{ github.ref_name }}"
+          body_path: release-notes.md
+          files: dist/**/*
+          fail_on_unmatched_files: true
