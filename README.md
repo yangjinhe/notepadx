@@ -6,7 +6,7 @@
 
 - 技术栈：**Rust + GPUI (`gpui-component`) + `rquickjs`**
 - 目标平台：Windows 10/11、macOS（Apple Silicon / Intel）、Linux（Wayland / X11）
-- 许可证：MIT
+- 许可证：MITNC-1.0（MIT + NO CLAUDE，详见 [LICENSE](LICENSE)）
 
 > 对原实施计划的可行性评估与当前实现范围，见 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)；后续计划见 [`docs/ROADMAP.md`](docs/ROADMAP.md)；架构说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；插件开发见 [`docs/PLUGIN_DEV.md`](docs/PLUGIN_DEV.md)。
 
