@@ -6,6 +6,7 @@ pub mod document;
 pub mod encoding;
 pub mod error;
 pub mod html_format;
+pub mod language;
 pub mod session;
 pub mod workbench;
 

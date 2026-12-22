@@ -246,6 +246,89 @@ impl HostBridge for UiHostBridge {
     }
 }
 
+/// HTTP 客户端初始化失败时的兜底桥接器，仅用于保证应用可启动。
+pub struct FailingHostBridge {
+    message: String,
+}
+
+impl FailingHostBridge {
+    /// 以可读错误信息构造兜底桥接器。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl HostBridge for FailingHostBridge {
+    async fn get_document_text(&self, _doc_id: DocumentId) -> Result<String, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn get_selection(&self, _doc_id: DocumentId) -> Result<Selection, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn replace_selection(
+        &self,
+        _doc_id: DocumentId,
+        _expected_revision: u64,
+        _text: String,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn replace_all(
+        &self,
+        _doc_id: DocumentId,
+        _expected_revision: u64,
+        _text: String,
+    ) -> Result<u64, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn propose_diff(
+        &self,
+        _doc_id: DocumentId,
+        _expected_revision: u64,
+        _new_text: String,
+        _options: DiffOptions,
+    ) -> Result<bool, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn open_new_tab(
+        &self,
+        _content: String,
+        _options: NewTabOptions,
+    ) -> Result<String, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn open_side_by_side_diff(
+        &self,
+        _left: String,
+        _right: String,
+        _options: SideBySideDiffOptions,
+    ) -> Result<(), HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn prompt(&self, _options: PromptOptions) -> Result<Option<String>, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn pick(&self, _options: PickOptions) -> Result<Option<String>, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn toast(&self, _message: String, _level: ToastLevel) -> Result<(), HostError> {
+        Ok(())
+    }
+    async fn http_fetch(&self, _request: HttpRequest) -> Result<HttpResponse, HostError> {
+        Err(HostError::Unsupported(self.message.clone()))
+    }
+    async fn settings_get(
+        &self,
+        _plugin_id: &str,
+        _key: &str,
+    ) -> Result<Option<serde_json::Value>, HostError> {
+        Ok(None)
+    }
+}
+
 /// 方便测试或日志输出时展示插件调用上下文。
 pub fn describe_call(call: &PluginCallContext) -> String {
     format!(

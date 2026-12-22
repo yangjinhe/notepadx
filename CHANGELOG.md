@@ -32,6 +32,14 @@
   一级菜单项（例如 `Astro`、`Diff`、`Go`、`HTML`、`INI`、`Kotlin`、`Lua`、`Markdown`、
   `XML`、`YAML`、`Zig`），减少菜单层级和滚动长度；命令面板始终保持扁平搜索。
 
+
+### 重构
+
+- 拆分 `npx-ui/src/workspace.rs` 巨型模块：渲染、浮层、关于弹窗、命令/插件桥接、辅助函数分别迁入
+  `workspace/{render,overlays,about,commands,helpers}.rs`，顶层工作区文件从约 4300 行缩减到约 1900 行。
+- 将 `SyntaxId`、语言选项表与 `MarkdownViewMode` 从 `document.rs` 抽离到 `npx-core/src/language.rs`，
+  `document.rs` 保留 re-export 兼容现有调用方；`FailingHostBridge` 移入 `bridge.rs` 与插件桥接实现归位。
+- 同步更新 `docs/ARCHITECTURE.md` 的模块划分说明，重构不改变任何外部行为。
 ## v0.1.7 (2026-12-22)
 
 ### 新增
