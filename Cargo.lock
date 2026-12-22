@@ -4370,6 +4370,7 @@ dependencies = [
  "npx-core",
  "npx-plugin-api",
  "npx-plugin-js",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

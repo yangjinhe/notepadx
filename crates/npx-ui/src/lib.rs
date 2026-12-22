@@ -11,6 +11,7 @@ pub mod find_bar;
 pub mod markdown_view;
 pub mod menus;
 pub mod plugin_modal;
+pub mod updater;
 pub mod workspace;
 
 pub use workspace::{BootConfig, Workspace};

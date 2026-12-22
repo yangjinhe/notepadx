@@ -50,6 +50,7 @@ use crate::find_bar::FindState;
 use crate::markdown_view::{extract_outline, outline_label, preview_element};
 use crate::menus;
 use crate::plugin_modal::{PendingDiffProposal, PendingPick, PendingPrompt, StatusMessage};
+use crate::updater::{self, UpdateState};
 
 gpui_kit::actions!(
     notepadx,
@@ -170,6 +171,12 @@ impl Render for TabDragPreview {
     }
 }
 
+/// 后台更新检查完成后发回主线程的消息。
+struct UpdateCheckMessage {
+    manual: bool,
+    result: Result<updater::UpdateCheckOutcome, String>,
+}
+
 /// 工作区根视图。
 pub struct Workspace {
     documents: DocumentStore,
@@ -210,6 +217,11 @@ pub struct Workspace {
     settings: Arc<Mutex<PluginSettingsMap>>,
     // 最近打开文件列表（持久化到 data_dir/recent_files.json，最新在前）
     recent_files: Vec<PathBuf>,
+    // 版本更新检查通道与状态（自动检查开关持久化到 data_dir/updater.json）
+    update_tx: UnboundedSender<UpdateCheckMessage>,
+    update_rx: Option<UnboundedReceiver<UpdateCheckMessage>>,
+    update_state: UpdateState,
+    updater_auto_check: bool,
     // 弹窗状态
     compare_dialog: Option<CompareDialogState>,
     plugin_settings_dialog: Option<PluginSettingsDialog>,
@@ -417,6 +429,8 @@ impl Workspace {
         );
 
         let recent_files = load_recent_files(&boot.data_dir);
+        let updater_config = updater::load_updater_config(&boot.data_dir);
+        let (update_tx, update_rx) = tokio::sync::mpsc::unbounded_channel();
         // 恢复的标签若此前处于分栏模式，为其准备独立的面板状态。
         let markdown_split_states: HashMap<DocumentId, Entity<ResizableState>> = documents
             .iter()
@@ -452,6 +466,10 @@ impl Workspace {
             external_open_urls: boot.open_urls,
             settings,
             recent_files,
+            update_tx,
+            update_rx: Some(update_rx),
+            update_state: UpdateState::Idle,
+            updater_auto_check: updater_config.auto_check,
             compare_dialog: None,
             plugin_settings_dialog: None,
             pending_tab_close: None,
@@ -564,6 +582,25 @@ impl Workspace {
             }
         })
         .detach();
+
+        // 接收后台更新检查结果；若开启“自动检查更新”，启动后自动检查一次。
+        let Some(mut update_rx) = self.update_rx.take() else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            while let Some(message) = update_rx.recv().await {
+                if weak
+                    .update(cx, |this, cx| this.handle_update_check_message(message, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        if self.updater_auto_check {
+            self.trigger_update_check(false, cx);
+        }
     }
 
     /// 处理平台传来的文件 URL / 路径并打开为标签页。
@@ -2088,6 +2125,57 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 持久化“自动检查更新”开关。
+    fn persist_updater_config(&mut self) {
+        let config = updater::UpdaterConfig {
+            auto_check: self.updater_auto_check,
+        };
+        if let Err(err) = updater::save_updater_config(&self.data_dir, &config) {
+            self.status = StatusMessage::error(format!("保存更新设置失败: {err}"));
+        }
+    }
+
+    /// 触发一次异步更新检查；正在检查时忽略重复请求。
+    fn trigger_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Checking) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        let tx = self.update_tx.clone();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        self.runtime.spawn(async move {
+            let result = updater::check_for_update(&current).await;
+            let _ = tx.send(UpdateCheckMessage { manual, result });
+        });
+        cx.notify();
+    }
+
+    /// 处理后台更新检查结果并更新状态栏与关于弹窗状态。
+    fn handle_update_check_message(&mut self, message: UpdateCheckMessage, cx: &mut Context<Self>) {
+        match message.result {
+            Ok(updater::UpdateCheckOutcome::Available(info)) => {
+                let version = info.version.clone();
+                self.status = StatusMessage::info(format!(
+                    "发现新版本 v{version}，可在“帮助 → 关于 NotepadX”中查看并下载"
+                ));
+                self.update_state = UpdateState::Available(info);
+            }
+            Ok(updater::UpdateCheckOutcome::UpToDate { latest }) => {
+                if message.manual {
+                    self.status = StatusMessage::info(format!("当前已是最新版本 (v{latest})"));
+                }
+                self.update_state = UpdateState::UpToDate { latest };
+            }
+            Err(err) => {
+                if message.manual {
+                    self.status = StatusMessage::error(format!("检查更新失败: {err}"));
+                }
+                self.update_state = UpdateState::Failed(err);
+            }
+        }
+        cx.notify();
+    }
+
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
         let id = action.id.clone();
         self.execute_command_by_id(&id, Some(window), cx);
@@ -3282,7 +3370,9 @@ impl Workspace {
         }
 
         if self.show_about {
-            let panel = modal_panel(cx, 480.)
+            let version = env!("CARGO_PKG_VERSION");
+            let checking = matches!(self.update_state, UpdateState::Checking);
+            let mut panel = modal_panel(cx, 540.)
                 .child(
                     h_flex()
                         .w_full()
@@ -3301,9 +3391,25 @@ impl Workspace {
                         ),
                 )
                 .child(
-                    Label::new(format!("版本 {}", env!("CARGO_PKG_VERSION")))
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_4()
+                        .child(img("icons/app-logo.png").size(px(72.)).rounded(px(16.)))
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    Label::new("NotepadX")
+                                        .text_lg()
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    Label::new(format!("版本 {version}"))
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground),
+                                ),
+                        ),
                 )
                 .child(
                     Label::new(
@@ -3312,16 +3418,153 @@ impl Workspace {
                     .text_sm(),
                 )
                 .child(
-                    h_flex().w_full().justify_end().child(
-                        Button::new("about-ok")
-                            .primary()
-                            .label("关闭")
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.show_about = false;
-                                cx.notify();
-                            })),
-                    ),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Label::new("GitHub 仓库")
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            Button::new("about-github")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::Github)
+                                .label(updater::REPO_URL)
+                                .on_click(cx.listener(|_this, _, _window, cx| {
+                                    cx.open_url(updater::REPO_URL);
+                                })),
+                        ),
+                )
+                .child(div().w_full().h(px(1.)).bg(cx.theme().border))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            Checkbox::new("about-auto-update")
+                                .label("自动检查更新")
+                                .checked(self.updater_auto_check)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.updater_auto_check = *checked;
+                                    this.persist_updater_config();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("about-check-update")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::RefreshCw)
+                                .label(if checking { "检查中..." } else { "检查更新" })
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.trigger_update_check(true, cx);
+                                })),
+                        ),
                 );
+            match &self.update_state {
+                UpdateState::Idle => {}
+                UpdateState::Checking => {
+                    panel = panel.child(
+                        Label::new("正在检查更新...")
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    );
+                }
+                UpdateState::UpToDate { latest } => {
+                    panel = panel.child(
+                        Label::new(format!("已是最新版本（最新：v{latest}）"))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    );
+                }
+                UpdateState::Available(info) => {
+                    let download_url = info.download_url.clone();
+                    let release_url = info.release_url.clone();
+                    let mut available_box = v_flex()
+                        .w_full()
+                        .gap_1()
+                        .p_3()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    Label::new(format!(
+                                        "发现新版本 v{}（当前 v{version}）",
+                                        info.version
+                                    ))
+                                    .text_sm()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("about-release-page")
+                                                .ghost()
+                                                .compact()
+                                                .label("发布页面")
+                                                .on_click(cx.listener(
+                                                    move |_this, _, _window, cx| {
+                                                        cx.open_url(&release_url);
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("about-download-update")
+                                                .primary()
+                                                .compact()
+                                                .icon(IconName::Download)
+                                                .label("下载新版本")
+                                                .on_click(cx.listener(
+                                                    move |_this, _, _window, cx| {
+                                                        cx.open_url(&download_url);
+                                                    },
+                                                )),
+                                        ),
+                                ),
+                        );
+                    if let Some(notes) = info
+                        .notes
+                        .as_deref()
+                        .map(first_lines_preview)
+                        .filter(|text| !text.is_empty())
+                    {
+                        available_box = available_box.child(
+                            Label::new(notes)
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        );
+                    }
+                    panel = panel.child(available_box);
+                }
+                UpdateState::Failed(err) => {
+                    panel = panel.child(
+                        Label::new(format!("检查更新失败：{err}"))
+                            .text_xs()
+                            .text_color(cx.theme().danger),
+                    );
+                }
+            }
+            panel = panel.child(
+                h_flex().w_full().justify_end().child(
+                    Button::new("about-ok")
+                        .primary()
+                        .label("关闭")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.show_about = false;
+                            cx.notify();
+                        })),
+                ),
+            );
             layers.push(backdrop().child(panel).into_any_element());
         }
 
@@ -3745,6 +3988,31 @@ fn display_shortcut(raw: &str) -> String {
         parts.join("")
     } else {
         parts.join("+")
+    }
+}
+
+/// 截取发布说明前两行非空内容并限制长度，避免关于弹窗被长文本撑开。
+fn first_lines_preview(notes: &str) -> String {
+    let mut text = String::new();
+    for line in notes
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(2)
+    {
+        if !text.is_empty() {
+            text.push_str(" / ");
+        }
+        text.push_str(line);
+    }
+    const MAX_CHARS: usize = 120;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() > MAX_CHARS {
+        let mut truncated: String = chars[..MAX_CHARS].iter().collect();
+        truncated.push('…');
+        truncated
+    } else {
+        text
     }
 }
 

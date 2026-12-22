@@ -27,7 +27,7 @@
 | 插件协议：`manifest.json`、声明式权限、HTTP 域名白名单（禁用重定向）、`HostBridge` | ✅ |
 | QuickJS 运行时：每插件独立运行时/上下文、32MB 内存上限、死循环超时中断、沙箱测试 | ✅ |
 | 插件热重载、内置 3 款插件（`ai-transform` / `json-yaml-tools` / `text-utils`） | ✅ |
-| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单）、侧栏与 Markdown 大纲、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、状态栏 | ✅ |
+| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单）、侧栏与 Markdown 大纲、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、关于弹窗与版本更新检查、状态栏 | ✅ |
 | 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、多文件） | ✅ |
 | GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |
 | 三端真机 IME 验证、列块编辑、单实例、原生菜单/托盘、安装包签名、AppImage/MSI、设置页与授权弹窗 | ⏳ 见路线图 |
@@ -85,6 +85,8 @@ sudo apt-get install -y \
   - Windows：`%APPDATA%/notepadx`
 - 目录结构：
   - `session/manifest.json` + `session/drafts/<doc-id>.txt`：自动恢复的草稿与标签状态
+  - `updater.json`：自动检查更新开关（默认开启）
+  - `recent_files.json`：最近打开文件列表
   - `plugins/<plugin-id>/manifest.json` + 入口 JS：外部插件目录，启动或“重载插件”时加载
 
 ## 文件打开与文件类型
@@ -99,6 +101,7 @@ sudo apt-get install -y \
 - `文件 → 另存为...` 使用系统原生保存对话框，默认定位到当前文件目录或用户主目录。
 - `工具 → 对比两个标签页` 会弹出选择框，可任选左右两个标签页进行对比，Diff 视图内也可点击“重新选择”。
 - `插件` 菜单按插件分组（每个插件一个子菜单），插件命令与 `设置...` 放在同一组；设置保存到 `<data_dir>/settings.json` 并立即生效。
+- `帮助 → 关于 NotepadX` 显示应用图标、当前版本、GitHub 仓库地址，并提供版本更新检查：默认勾选“自动检查更新”，启动时后台请求 GitHub Releases 最新版本；也可随时点击“检查更新”，发现新版本后可跳转发布页面或下载对应平台产物。
 
 ## 插件开发（30 行示例）
 
