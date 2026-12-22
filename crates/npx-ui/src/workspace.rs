@@ -3668,11 +3668,17 @@ fn build_editor_context_menu(
     let mut language_menu = NativeMenu::new().menu("自动检测", context_menu_command("syntax.auto"));
     language_menu = language_menu.separator();
     for (initial, languages) in menus::language_menu_groups() {
-        let mut group_menu = NativeMenu::new();
-        for (id, label) in languages {
-            group_menu = group_menu.menu(label, context_menu_command(id));
+        if languages.len() == 1 {
+            // 与主菜单保持一致：同首字母仅一项时直接平铺，不创建二级菜单。
+            let (id, label) = languages[0];
+            language_menu = language_menu.menu(label, context_menu_command(id));
+        } else {
+            let mut group_menu = NativeMenu::new();
+            for (id, label) in languages {
+                group_menu = group_menu.menu(label, context_menu_command(id));
+            }
+            language_menu = language_menu.submenu(initial.to_string(), group_menu);
         }
-        language_menu = language_menu.submenu(initial.to_string(), group_menu);
     }
 
     menu.menu_with_disabled("撤销", !editable, Box::new(Undo))

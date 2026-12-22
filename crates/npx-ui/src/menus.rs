@@ -111,9 +111,10 @@ pub struct MenuSpec {
     pub entries: Vec<MenuEntry>,
 }
 
-/// 按显示名字母序分组语言选项：首字符（不区分大小写）作为二级菜单标题。
+/// 按显示名字母序分组语言选项：首字符（不区分大小写）相同的归为一组。
 ///
-/// 返回的组和组内条目均已按字母序稳定排序，供“语言”菜单与编辑器右键菜单复用。
+/// 返回的组和组内条目均已按字母序稳定排序；仅当组内语言不少于 2 项时
+/// 才应渲染为二级菜单，单项语言直接作为一级菜单项展示，避免无意义的单层子菜单。
 pub fn language_menu_groups() -> Vec<(char, Vec<(&'static str, &'static str)>)> {
     let mut options: Vec<(&'static str, &'static str)> = npx_core::LANGUAGE_OPTIONS.to_vec();
     options.sort_by(|a, b| {
@@ -303,11 +304,17 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                     MenuEntry::Separator,
                 ];
                 for (initial, languages) in language_menu_groups() {
-                    let children = languages
-                        .into_iter()
-                        .map(|(id, label)| item(label, MenuAction::RunCommand(id.into())))
-                        .collect();
-                    entries.push(submenu(initial.to_string(), children));
+                    if languages.len() == 1 {
+                        // 单字母只有一种语言时直接显示一级项，避免多余嵌套。
+                        let (id, label) = languages[0];
+                        entries.push(item(label, MenuAction::RunCommand(id.into())));
+                    } else {
+                        let children = languages
+                            .into_iter()
+                            .map(|(id, label)| item(label, MenuAction::RunCommand(id.into())))
+                            .collect();
+                        entries.push(submenu(initial.to_string(), children));
+                    }
                 }
                 entries
             },
@@ -520,8 +527,43 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(submenu_labels.first(), Some(&"A"));
+        let direct_labels: Vec<&str> = language
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item {
+                    label,
+                    action: MenuAction::RunCommand(id),
+                } if id.starts_with("syntax.") && id != "syntax.auto" => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        // 多语言首字母保留二级菜单，单语言首字母直接作为一级项按字母序混排。
+        assert!(!submenu_labels.contains(&"A"));
         assert!(submenu_labels.contains(&"C"));
+        assert!(!submenu_labels.contains(&"D"));
+        assert_eq!(direct_labels.first(), Some(&"Astro"));
+        assert!(direct_labels.contains(&"Diff"));
+        assert_eq!(submenu_labels[0], "C");
+        assert_eq!(direct_labels[1], "Diff");
+        // 所有单语言首字母组都直接成为一级项。
+        let single_count = groups.iter().filter(|(_, items)| items.len() == 1).count();
+        assert_eq!(direct_labels.len(), single_count);
+        // 各级语言条目总和与选项数量一致。
+        let grouped_total: usize = language
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Submenu { entries, .. } => entries.len(),
+                MenuEntry::Item {
+                    action: MenuAction::RunCommand(id),
+                    ..
+                } if id.starts_with("syntax.") && id != "syntax.auto" => 1,
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(grouped_total, npx_core::LANGUAGE_OPTIONS.len());
     }
 
     #[test]

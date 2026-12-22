@@ -92,7 +92,7 @@ sudo apt-get install -y \
 - 点击工具栏“打开”或菜单 `文件 → 打开...`，使用系统原生文件选择对话框（支持一次选择多个文件）。
 - 直接把文件从 Finder / 资源管理器 / 文件管理器拖到 NotepadX 窗口中即可打开；拖入多个文件会依次打开为新标签页。
 - 文件类型默认自动检测：优先按扩展名识别；未知扩展名/纯文本会继续按 shebang 与内容特征（JSON、HTML、XML 等）推断，并在输入时持续更新。
-- 通过菜单 `语言`、编辑器右键菜单的 `文件类型` 子菜单或命令面板可手动指定当前标签页的文件类型，支持 39 种语言/格式（C、C++、C#、Go、Java、Kotlin、Lua、PHP、Ruby、Swift、Scala、Zig、Astro、Svelte、Elixir、CMake、Makefile、Diff、GraphQL、Protocol Buffers、Markdown、JSON、YAML、TOML、XML、CSV、HTML、CSS、SQL、INI 等）；菜单按显示名字母序排序，并按首字母收进二级菜单；选择“自动检测”可恢复自动模式。
+- 通过菜单 `语言`、编辑器右键菜单的 `文件类型` 子菜单或命令面板可手动指定当前标签页的文件类型，支持 39 种语言/格式（C、C++、C#、Go、Java、Kotlin、Lua、PHP、Ruby、Swift、Scala、Zig、Astro、Svelte、Elixir、CMake、Makefile、Diff、GraphQL、Protocol Buffers、Markdown、JSON、YAML、TOML、XML、CSV、HTML、CSS、SQL、INI 等）；菜单按显示名字母序排序，同首字母有多个语言时收进二级菜单，仅有单个语言的首字母直接作为一级项显示；选择“自动检测”可恢复自动模式。
 - Markdown 文档支持源码、预览、分栏三种视图模式：可通过工具栏模式按钮、`视图` 菜单或命令面板切换；分栏模式拖动中间分隔条可调整左右宽度。每个标签页独立保存视图模式与分栏比例，切换或并排对比其他标签页互不影响，状态随会话持久化。
 - 关闭有未保存修改的标签页时会弹出确认框，可保存、不保存或取消。
 - `文件 → 最近打开` 子菜单保留最近 12 个打开/另存的文件（最新在前、自动去重），支持一键重新打开与清除记录，持久化到 `<data_dir>/recent_files.json`。

@@ -1,5 +1,9 @@
 # 更新记录
 
+## 未发布
+
+- 优化“语言”与右键“文件类型”菜单分组：按字母排序，同首字母有 2 个及以上语言时归入二级菜单，仅 1 个语言的首字母直接显示为一级菜单项，菜单更紧凑
+
 ## 0.1.7
 
 - 语言支持扩展到 39 种，新增 C/C++/C#/Go/Java/Kotlin/Lua/PHP/Ruby/Swift/Scala/Zig/Astro/Svelte/Elixir/EJS/ERB/CMake/Makefile/Diff/GraphQL/Protocol Buffers/TSX 等语法高亮与扩展名识别
