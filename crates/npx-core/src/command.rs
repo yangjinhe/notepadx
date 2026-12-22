@@ -95,6 +95,8 @@ impl CommandRegistry {
                 None,
             ),
             ("tools.json_format", "格式化 JSON", "Tools", None),
+            ("tools.xml_format", "格式化 XML", "Tools", None),
+            ("tools.html_format", "格式化 HTML", "Tools", None),
             ("tools.sort_lines", "排序行", "Tools", None),
             ("tools.dedupe_lines", "行去重", "Tools", None),
             (

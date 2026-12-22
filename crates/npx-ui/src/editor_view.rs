@@ -1,7 +1,11 @@
 //! 编辑器视图槽：把 gpui-component `EditorState` 与核心 `Document` 绑定并处理输入同步。
 
-use gpui_kit::component::input::{EditorState, InputEvent};
-use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
+use std::ops::Range;
+
+use gpui_kit::component::input::{
+    EditorState, InputEvent, TextDecoration, TextDecorationCollection,
+};
+use gpui_kit::{rgba, AppContext as _, Context, Entity, HighlightStyle, Subscription, Window};
 use npx_core::Document;
 
 use crate::workspace::Workspace;
@@ -13,6 +17,10 @@ pub struct EditorSlot {
     pub applied_revision: u64,
     /// 保持订阅存活；Drop 时自动取消。
     pub subscription: Subscription,
+    /// 选中相同内容高亮集合；首次出现选区时延迟创建。
+    match_highlights: Option<TextDecorationCollection>,
+    /// 监听编辑器状态变化（选区移动、输入等）并刷新高亮；仅用于保持订阅存活。
+    _highlight_subscription: Subscription,
 }
 
 impl EditorSlot {
@@ -34,10 +42,39 @@ impl EditorSlot {
                 }
             },
         );
+        // 编辑器没有单独的“选区变化”事件，通过观察实体通知捕获光标/选区移动。
+        let highlight_subscription = cx.observe(&state, move |this: &mut Workspace, _state, cx| {
+            this.refresh_editor_match_highlights(doc_id, cx);
+        });
         Self {
             state,
             applied_revision: doc.revision(),
             subscription,
+            match_highlights: None,
+            _highlight_subscription: highlight_subscription,
+        }
+    }
+
+    /// 根据当前选区刷新同内容高亮：选中单个单词或单行内容时，
+    /// 在编辑器内高亮其他相同片段（跳过当前选区本身）。
+    pub fn refresh_match_highlights(&mut self, cx: &mut Context<Workspace>) {
+        let (selection, content) = {
+            let state = self.state.read(cx);
+            (state.selected_range(), state.value().to_string())
+        };
+        let ranges = find_selection_matches(&content, &selection);
+        if let Some(collection) = &self.match_highlights {
+            if collection.get_ranges(cx) == ranges {
+                return;
+            }
+            let decorations = highlight_decorations(ranges);
+            collection.set(decorations, cx);
+        } else if !ranges.is_empty() {
+            let decorations = highlight_decorations(ranges);
+            let collection = self.state.update(cx, |state, cx| {
+                state.create_decorations_collection(decorations, cx)
+            });
+            self.match_highlights = Some(collection);
         }
     }
 
@@ -60,5 +97,96 @@ impl EditorSlot {
             }
             self.applied_revision = doc.revision();
         }
+    }
+}
+
+/// 选中内容高亮允许的最大字符数，避免选中大段文本时生成大量装饰。
+const MAX_HIGHLIGHT_NEEDLE_CHARS: usize = 200;
+/// 单次最多高亮的命中数量，防止超大文件产生过多装饰拖慢绘制。
+const MAX_HIGHLIGHT_MATCHES: usize = 500;
+
+/// 计算编辑器中与当前选区内容相同的所有位置（UTF-8 字节范围）。
+///
+/// 空白选区、跨行选区或过长选区不触发高亮；当前选区自身不重复绘制背景，
+/// 以保留系统选区颜色。
+fn find_selection_matches(content: &str, selection: &Range<usize>) -> Vec<Range<usize>> {
+    if selection.is_empty()
+        || selection.end > content.len()
+        || !content.is_char_boundary(selection.start)
+        || !content.is_char_boundary(selection.end)
+    {
+        return Vec::new();
+    }
+    let needle = &content[selection.clone()];
+    if needle.trim().is_empty()
+        || needle.contains(['\n', '\r'])
+        || needle.chars().count() > MAX_HIGHLIGHT_NEEDLE_CHARS
+    {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while ranges.len() < MAX_HIGHLIGHT_MATCHES {
+        let Some(pos) = content[from..].find(needle) else {
+            break;
+        };
+        let start = from + pos;
+        let end = start + needle.len();
+        if start != selection.start || end != selection.end {
+            ranges.push(start..end);
+        }
+        from = end;
+    }
+    ranges
+}
+
+/// 把匹配范围转换为半透明黄色背景的文本装饰，浅色/深色主题下都清晰可见。
+fn highlight_decorations(ranges: Vec<Range<usize>>) -> Vec<TextDecoration> {
+    let style = HighlightStyle {
+        background_color: Some(rgba(0xffd54f66).into()),
+        ..Default::default()
+    };
+    ranges
+        .into_iter()
+        .map(|range| TextDecoration::new(range, style))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_all_occurrences_except_active_selection() {
+        let content = "foo bar foo baz foo";
+        let selection = 0..3;
+        let matches = find_selection_matches(content, &selection);
+        assert_eq!(matches, vec![8..11, 16..19]);
+
+        // 选区位于中间时也不重复高亮自身。
+        let matches = find_selection_matches(content, &(8..11));
+        assert_eq!(matches, vec![0..3, 16..19]);
+    }
+
+    #[test]
+    fn supports_unicode_selection_and_ignores_invalid_ranges() {
+        let content = "你好 世界 你好";
+        let first = content.find("你好").unwrap();
+        let selection = first..first + "你好".len();
+        let expected_start = content.rfind("你好").unwrap();
+        let matches = find_selection_matches(content, &selection);
+        assert_eq!(matches, vec![expected_start..expected_start + "你好".len()]);
+
+        assert!(find_selection_matches(content, &(0..0)).is_empty());
+        assert!(find_selection_matches("abc", &(0..1)).is_empty());
+        assert!(find_selection_matches("a\nb a\nb", &(0..3)).is_empty());
+    }
+
+    #[test]
+    fn ignores_whitespace_and_overlong_selections() {
+        assert!(find_selection_matches("a   b a   b", &(1..4)).is_empty());
+        let long = "x".repeat(MAX_HIGHLIGHT_NEEDLE_CHARS + 1);
+        let content = format!("{long} {long}");
+        assert!(find_selection_matches(&content, &(0..long.len())).is_empty());
     }
 }

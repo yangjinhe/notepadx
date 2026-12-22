@@ -326,6 +326,14 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                     "格式化 JSON",
                     MenuAction::RunCommand("tools.json_format".into()),
                 ),
+                item(
+                    "格式化 XML",
+                    MenuAction::RunCommand("tools.xml_format".into()),
+                ),
+                item(
+                    "格式化 HTML",
+                    MenuAction::RunCommand("tools.html_format".into()),
+                ),
                 item("排序行", MenuAction::RunCommand("tools.sort_lines".into())),
                 item(
                     "行去重",
@@ -564,6 +572,19 @@ mod tests {
             })
             .sum();
         assert_eq!(grouped_total, npx_core::LANGUAGE_OPTIONS.len());
+    }
+
+    #[test]
+    fn tools_menu_exposes_xml_and_html_format() {
+        let specs = menu_specs(&[], &[]);
+        let tools = specs.iter().find(|spec| spec.label == "工具").unwrap();
+        for id in ["tools.xml_format", "tools.html_format"] {
+            assert!(tools.entries.iter().any(|entry| matches!(
+                entry,
+                MenuEntry::Item { action, .. }
+                    if *action == MenuAction::RunCommand(id.into())
+            )));
+        }
     }
 
     #[test]

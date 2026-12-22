@@ -28,9 +28,9 @@ use gpui_kit::{
 };
 use npx_core::document::write_atomic;
 use npx_core::{
-    diff_texts, encoding_by_name, format_json, sort_lines, CommandRegistry, CommandSource,
-    CursorState, DocumentId, DocumentStore, LineEnding, MarkdownViewMode, SessionStore,
-    SortOptions, SyntaxId,
+    diff_texts, encoding_by_name, format_html, format_json, format_xml, sort_lines,
+    CommandRegistry, CommandSource, CursorState, DocumentId, DocumentStore, LineEnding,
+    MarkdownViewMode, SessionStore, SortOptions, SyntaxId,
 };
 use npx_plugin_api::{
     DiffOptions, DiffScope, HostBridge, HostError, NewTabOptions, PickOptions, PluginRuntime as _,
@@ -689,6 +689,17 @@ impl Workspace {
             if let Some(slot) = self.editors.get_mut(&id) {
                 slot.sync_from_doc(&doc, window, cx);
             }
+        }
+    }
+
+    /// 刷新指定编辑器槽中与当前选区相同内容的背景高亮。
+    pub(crate) fn refresh_editor_match_highlights(
+        &mut self,
+        doc_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(slot) = self.editors.get_mut(&doc_id) {
+            slot.refresh_match_highlights(cx);
         }
     }
 
@@ -1374,11 +1385,13 @@ impl Workspace {
             return;
         };
         let input = doc.content().to_string();
-        let result = match tool {
-            "json_format" => format_json(&input, true, false),
-            "sort_lines" => Ok(sort_lines(&input, &SortOptions::default())),
-            "dedupe_lines" => Ok(npx_core::dedupe_lines(&input, true)),
-            _ => Ok(input.clone()),
+        let (label, result) = match tool {
+            "json_format" => ("格式化 JSON", format_json(&input, true, false)),
+            "xml_format" => ("格式化 XML", format_xml(&input)),
+            "html_format" => ("格式化 HTML", format_html(&input)),
+            "sort_lines" => ("排序行", Ok(sort_lines(&input, &SortOptions::default()))),
+            "dedupe_lines" => ("行去重", Ok(npx_core::dedupe_lines(&input, true))),
+            _ => ("处理文本", Ok(input.clone())),
         };
         match result {
             Ok(output) => {
@@ -1387,12 +1400,12 @@ impl Workspace {
                         doc.set_content(output);
                     }
                     self.schedule_autosave(cx);
-                    self.status = StatusMessage::success(format!("已执行 {tool}"));
+                    self.status = StatusMessage::success(format!("已{label}"));
                 } else {
                     self.status = StatusMessage::info("文本无变化");
                 }
             }
-            Err(err) => self.status = StatusMessage::error(format!("处理失败: {err}")),
+            Err(err) => self.status = StatusMessage::error(format!("{label}失败: {err}")),
         }
         cx.notify();
     }
@@ -1711,6 +1724,8 @@ impl Workspace {
             "edit.reopen_gbk" => self.reopen_active_encoding("gbk", cx),
             "edit.reopen_utf16le" => self.reopen_active_encoding("utf-16le", cx),
             "tools.json_format" => self.apply_text_tool("json_format", cx),
+            "tools.xml_format" => self.apply_text_tool("xml_format", cx),
+            "tools.html_format" => self.apply_text_tool("html_format", cx),
             "tools.sort_lines" => self.apply_text_tool("sort_lines", cx),
             "tools.dedupe_lines" => self.apply_text_tool("dedupe_lines", cx),
             "view.markdown_source" => self.set_markdown_view_mode(MarkdownViewMode::Source, cx),
@@ -3969,6 +3984,8 @@ fn build_editor_context_menu(
             "文本工具",
             NativeMenu::new()
                 .menu("格式化 JSON", context_menu_command("tools.json_format"))
+                .menu("格式化 XML", context_menu_command("tools.xml_format"))
+                .menu("格式化 HTML", context_menu_command("tools.html_format"))
                 .menu("排序行", context_menu_command("tools.sort_lines"))
                 .menu("行去重", context_menu_command("tools.dedupe_lines")),
         )

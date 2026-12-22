@@ -5,6 +5,7 @@ pub mod diff;
 pub mod document;
 pub mod encoding;
 pub mod error;
+pub mod html_format;
 pub mod session;
 pub mod workbench;
 
@@ -21,6 +22,7 @@ pub use encoding::{
     has_bom_for_encoding, DetectedEncoding,
 };
 pub use error::{CoreError, Result};
+pub use html_format::format_html;
 pub use session::{
     CursorState, RestoredSession, SessionStore, SessionTabState, SESSION_FORMAT_VERSION,
 };
