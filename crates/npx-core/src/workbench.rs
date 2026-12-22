@@ -386,6 +386,59 @@ pub fn toml_to_json(input: &str) -> Result<String> {
     Ok(serde_json::to_string_pretty(&json)?)
 }
 
+/// 按指定进制解析并转换为目标进制字符串（2..=36）。
+///
+/// 支持可选正负号、下划线分隔，以及与源进制匹配的 `0x`/`0b`/`0o` 前缀；
+/// 十六进制输出为大写。
+pub fn convert_radix(input: &str, from: u32, to: u32) -> Result<String> {
+    if !(2..=36).contains(&from) || !(2..=36).contains(&to) {
+        return Err(CoreError::InvalidInput("进制需在 2 到 36 之间".into()));
+    }
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput("请输入需要转换的数字".into()));
+    }
+    let (negative, body) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest.trim()),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed).trim()),
+    };
+    let lower = body.to_ascii_lowercase();
+    let body = match from {
+        16 => lower.strip_prefix("0x").unwrap_or(&lower),
+        2 => lower.strip_prefix("0b").unwrap_or(&lower),
+        8 => lower.strip_prefix("0o").unwrap_or(&lower),
+        _ => &lower,
+    };
+    let cleaned: String = body.chars().filter(|c| *c != '_').collect();
+    if cleaned.is_empty() {
+        return Err(CoreError::InvalidInput("请输入需要转换的数字".into()));
+    }
+    let value = i128::from_str_radix(&cleaned, from)
+        .map_err(|_| CoreError::InvalidInput(format!("不是合法的 {from} 进制数字: {trimmed}")))?;
+    let value = if negative { -value } else { value };
+    Ok(format_radix(value, to))
+}
+
+/// 把有符号整数转换为目标进制表示。
+fn format_radix(value: i128, radix: u32) -> String {
+    if value == 0 {
+        return "0".into();
+    }
+    let digits = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let negative = value < 0;
+    let mut n = value.unsigned_abs();
+    let radix = u128::from(radix);
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(digits[(n % radix) as usize] as char);
+        n /= radix;
+    }
+    if negative {
+        out.push('-');
+    }
+    out.iter().rev().collect()
+}
+
 /// Base64 编码（标准字母表）。
 pub fn base64_encode(input: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(input.as_bytes())
@@ -529,5 +582,23 @@ mod tests {
         assert!(decoded.contains("\"sub\": \"123\""));
         assert!(decoded.contains("张三"));
         assert!(decode_jwt("bad").is_err());
+    }
+}
+
+#[cfg(test)]
+mod radix_tests {
+    use super::*;
+
+    #[test]
+    fn converts_between_common_radices() {
+        assert_eq!(convert_radix("255", 10, 16).unwrap(), "FF");
+        assert_eq!(convert_radix("0xFF", 16, 10).unwrap(), "255");
+        assert_eq!(convert_radix("1010", 2, 10).unwrap(), "10");
+        assert_eq!(convert_radix("10", 10, 2).unwrap(), "1010");
+        assert_eq!(convert_radix("755", 8, 10).unwrap(), "493");
+        assert_eq!(convert_radix("-42", 10, 16).unwrap(), "-2A");
+        assert_eq!(convert_radix("1_000", 10, 16).unwrap(), "3E8");
+        assert!(convert_radix("xyz", 10, 16).is_err());
+        assert!(convert_radix("", 10, 16).is_err());
     }
 }

@@ -2,15 +2,18 @@
 
 extern crate gpui_kit as gpui;
 
+pub mod app_settings;
 pub mod bridge;
 pub mod builtins;
 pub mod command_palette;
 pub mod diff_view;
 pub mod editor_view;
 pub mod find_bar;
+pub mod folder;
 pub mod markdown_view;
 pub mod menus;
 pub mod plugin_modal;
+pub mod search_panel;
 pub mod updater;
 pub mod workspace;
 

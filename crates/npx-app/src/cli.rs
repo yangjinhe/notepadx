@@ -8,6 +8,14 @@ pub struct CliArgs {
     pub files: Vec<PathBuf>,
     pub diff: Option<(PathBuf, PathBuf)>,
     pub portable: bool,
+    /// 打开后跳转到 1 起始的行/列。
+    pub goto: Option<(u32, u32)>,
+    /// 打开后立即查找的关键词。
+    pub find: Option<String>,
+    /// 强制以指定编码打开首个文件。
+    pub encoding: Option<String>,
+    /// 强制指定首个文件的换行符：lf / crlf / cr。
+    pub eol: Option<String>,
     pub help: bool,
     pub version: bool,
 }
@@ -24,6 +32,42 @@ where
             "--help" | "-h" => parsed.help = true,
             "--version" | "-V" => parsed.version = true,
             "--portable" | "-p" => parsed.portable = true,
+            "--goto" | "-g" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "--goto 需要行号或 行,列".to_string())?;
+                parsed.goto = Some(parse_goto(&raw)?);
+            }
+            "--find" | "-m" => {
+                let pattern = iter
+                    .next()
+                    .ok_or_else(|| "--find 需要查找关键词".to_string())?;
+                if pattern.is_empty() {
+                    return Err("--find 关键词不能为空".into());
+                }
+                parsed.find = Some(pattern);
+            }
+            "--encoding" => {
+                let name = iter
+                    .next()
+                    .ok_or_else(|| "--encoding 需要编码名称".to_string())?;
+                if name.trim().is_empty() {
+                    return Err("--encoding 名称不能为空".into());
+                }
+                parsed.encoding = Some(name);
+            }
+            "--eol" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--eol 需要 lf/crlf/cr".to_string())?;
+                let normalized = match value.to_ascii_lowercase().as_str() {
+                    "lf" | "unix" => "lf",
+                    "crlf" | "dos" | "windows" => "crlf",
+                    "cr" | "mac" => "cr",
+                    _ => return Err(format!("未知换行符: {value}（可选 lf/crlf/cr）")),
+                };
+                parsed.eol = Some(normalized.to_string());
+            }
             "--diff" => {
                 let left = iter
                     .next()
@@ -49,6 +93,26 @@ where
         }
     }
     Ok(parsed)
+}
+
+/// 解析 `行` 或 `行,列` 形式的跳转位置，行列均从 1 开始。
+fn parse_goto(raw: &str) -> Result<(u32, u32), String> {
+    let mut parts = raw.split(',');
+    let line_raw = parts.next().unwrap_or_default().trim();
+    let column_raw = parts.next().unwrap_or("1").trim();
+    if parts.next().is_some() {
+        return Err(format!("--goto 位置格式非法: {raw}（示例 12 或 12,4）"));
+    }
+    let line: u32 = line_raw
+        .parse()
+        .map_err(|_| format!("--goto 行号非法: {raw}"))?;
+    let column: u32 = column_raw
+        .parse()
+        .map_err(|_| format!("--goto 列号非法: {raw}"))?;
+    if line == 0 || column == 0 {
+        return Err("--goto 行号和列号必须大于 0".into());
+    }
+    Ok((line, column))
 }
 
 /// 判断是否启用便携模式：显式 `--portable` 或可执行文件同目录存在 `portable/`。
@@ -125,6 +189,10 @@ NotePadX - AI 时代的轻量跨平台文本工作台
 选项:
   -p, --portable     以便携模式运行（配置/草稿/插件写入可执行文件旁 portable/）
   --diff a b         启动时并排对比两个文件
+  -g, --goto L[,C]   打开后跳转到第 L 行（可选第 C 列）
+  -m, --find TEXT    打开后立即查找指定文本
+  --encoding NAME    强制以指定编码打开首个文件（如 utf-8 / gbk）
+  --eol STYLE        强制首个文件换行符：lf / crlf / cr
   -h, --help         显示帮助
   -V, --version      显示版本
 ";
@@ -158,6 +226,33 @@ mod tests {
             parsed.diff,
             Some((PathBuf::from("x.txt"), PathBuf::from("y.txt")))
         );
+    }
+
+    #[test]
+    fn parses_goto_find_encoding_and_eol() {
+        let parsed = parse_args(args(&[
+            "--goto",
+            "12,4",
+            "--find",
+            "needle",
+            "--encoding",
+            "gbk",
+            "--eol",
+            "CRLF",
+            "a.txt",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.goto, Some((12, 4)));
+        assert_eq!(parsed.find.as_deref(), Some("needle"));
+        assert_eq!(parsed.encoding.as_deref(), Some("gbk"));
+        assert_eq!(parsed.eol.as_deref(), Some("crlf"));
+        assert_eq!(parsed.files, vec![PathBuf::from("a.txt")]);
+
+        assert_eq!(parse_args(args(&["-g", "5"])).unwrap().goto, Some((5, 1)));
+        assert!(parse_args(args(&["--goto", "0"])).is_err());
+        assert!(parse_args(args(&["--goto", "x"])).is_err());
+        assert!(parse_args(args(&["--eol", "bad"])).is_err());
+        assert!(parse_args(args(&["--find"])).is_err());
     }
 
     #[test]

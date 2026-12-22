@@ -409,6 +409,33 @@ impl Document {
         Ok(())
     }
 
+    /// 从磁盘重新读取并解码当前文件，丢弃未保存更改并刷新指纹。
+    ///
+    /// 用于外部文件修改后的“重新加载”操作；会重新探测编码与换行符。
+    pub fn reload_from_disk(&mut self) -> Result<()> {
+        let path = self.path.clone().ok_or(CoreError::UnnamedDocument)?;
+        let bytes = fs::read(&path)?;
+        let detected = detect_encoding(&bytes);
+        let (decoded, _) = decode_bytes(&bytes, detected.encoding, detected.bom);
+        self.content = LineEnding::to_lf(&decoded).into_owned();
+        self.encoding = detected.encoding;
+        self.bom = detected.bom;
+        self.line_ending = LineEnding::detect(&decoded);
+        self.dirty = false;
+        self.revision = self.revision.saturating_add(1);
+        self.saved_revision = self.revision;
+        if self.auto_syntax {
+            self.syntax = SyntaxId::detect(self.path.as_deref(), &self.content);
+        }
+        self.disk_fingerprint = disk_fingerprint(&path);
+        Ok(())
+    }
+
+    /// 以干净状态指定换行符，用于命令行强制 EOL 打开而不把文档标记为已修改。
+    pub fn set_initial_line_ending(&mut self, line_ending: LineEnding) {
+        self.line_ending = line_ending;
+    }
+
     /// 手动切换语法高亮；不改变脏状态，并关闭自动检测以免后续输入覆盖选择。
     pub fn set_syntax(&mut self, syntax: SyntaxId) {
         self.syntax = syntax;
@@ -807,5 +834,25 @@ mod tests {
 
         assert_eq!(doc.enable_auto_syntax(), SyntaxId::Json);
         assert!(doc.is_auto_syntax());
+    }
+    #[test]
+    fn reload_from_disk_picks_up_external_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch.txt");
+        fs::write(&path, "old\n").unwrap();
+        let mut store = DocumentStore::new();
+        let id = store.open(&path).unwrap();
+        let doc = store.get_mut(id).unwrap();
+        doc.set_content("dirty local\n");
+        assert!(doc.is_dirty());
+        fs::write(&path, "new external\n").unwrap();
+        doc.reload_from_disk().unwrap();
+        assert_eq!(doc.content(), "new external\n");
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.saved_revision(), doc.revision());
+        assert_eq!(
+            doc.disk_fingerprint(),
+            crate::document::disk_fingerprint(&path)
+        );
     }
 }

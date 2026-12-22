@@ -213,12 +213,18 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
             entries: vec![
                 item("新建", MenuAction::NewTab),
                 item("打开...", MenuAction::OpenFile),
+                item(
+                    "打开文件夹...",
+                    MenuAction::RunCommand("file.open_folder".into()),
+                ),
                 submenu("最近打开", recent_file_entries(recent_files)),
                 MenuEntry::Separator,
                 item("保存", MenuAction::SaveFile),
                 item("另存为...", MenuAction::SaveFileAs),
                 MenuEntry::Separator,
                 item("关闭标签页", MenuAction::CloseTab),
+                MenuEntry::Separator,
+                item("设置...", MenuAction::RunCommand("app.settings".into())),
                 item("退出", MenuAction::Quit),
             ],
         },
@@ -234,11 +240,38 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                     MenuAction::RunCommand("edit.eol_crlf".into()),
                 ),
                 item("换行符: CR", MenuAction::RunCommand("edit.eol_cr".into())),
+                MenuEntry::Separator,
+                submenu(
+                    "书签",
+                    vec![
+                        item(
+                            "切换书签",
+                            MenuAction::RunCommand("edit.toggle_bookmark".into()),
+                        ),
+                        item(
+                            "下一个书签",
+                            MenuAction::RunCommand("edit.next_bookmark".into()),
+                        ),
+                        item(
+                            "上一个书签",
+                            MenuAction::RunCommand("edit.prev_bookmark".into()),
+                        ),
+                        item(
+                            "清除全部书签",
+                            MenuAction::RunCommand("edit.clear_bookmarks".into()),
+                        ),
+                    ],
+                ),
             ],
         },
         MenuSpec {
             label: "搜索",
             entries: vec![
+                item(
+                    "在文件中搜索...",
+                    MenuAction::RunCommand("search.in_files".into()),
+                ),
+                MenuEntry::Separator,
                 item("查找/替换...", MenuAction::Find),
                 item("查找下一个", MenuAction::FindNext),
                 MenuEntry::Separator,
@@ -261,6 +294,22 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                 item(
                     "Markdown: 分栏模式",
                     MenuAction::RunCommand("view.markdown_split".into()),
+                ),
+                MenuEntry::Separator,
+                submenu(
+                    "代码折叠",
+                    vec![
+                        item("全部折叠", MenuAction::RunCommand("view.fold_all".into())),
+                        item("全部展开", MenuAction::RunCommand("view.unfold_all".into())),
+                        item(
+                            "折叠第 1 层",
+                            MenuAction::RunCommand("view.fold_level_1".into()),
+                        ),
+                        item(
+                            "折叠第 2 层",
+                            MenuAction::RunCommand("view.fold_level_2".into()),
+                        ),
+                    ],
                 ),
                 MenuEntry::Separator,
                 item("命令面板...", MenuAction::Palette),
@@ -338,6 +387,68 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                 item(
                     "行去重",
                     MenuAction::RunCommand("tools.dedupe_lines".into()),
+                ),
+                MenuEntry::Separator,
+                submenu(
+                    "哈希",
+                    vec![
+                        item("MD5", MenuAction::RunCommand("tools.hash_md5".into())),
+                        item("SHA-1", MenuAction::RunCommand("tools.hash_sha1".into())),
+                        item(
+                            "SHA-256",
+                            MenuAction::RunCommand("tools.hash_sha256".into()),
+                        ),
+                    ],
+                ),
+                submenu(
+                    "进制转换",
+                    vec![
+                        item(
+                            "十进制 → 十六进制",
+                            MenuAction::RunCommand("tools.radix_dec_hex".into()),
+                        ),
+                        item(
+                            "十六进制 → 十进制",
+                            MenuAction::RunCommand("tools.radix_hex_dec".into()),
+                        ),
+                        item(
+                            "十进制 → 二进制",
+                            MenuAction::RunCommand("tools.radix_dec_bin".into()),
+                        ),
+                        item(
+                            "二进制 → 十进制",
+                            MenuAction::RunCommand("tools.radix_bin_dec".into()),
+                        ),
+                        item(
+                            "十进制 → 八进制",
+                            MenuAction::RunCommand("tools.radix_dec_oct".into()),
+                        ),
+                        item(
+                            "八进制 → 十进制",
+                            MenuAction::RunCommand("tools.radix_oct_dec".into()),
+                        ),
+                    ],
+                ),
+                submenu(
+                    "结构化转换",
+                    vec![
+                        item(
+                            "JSON → YAML",
+                            MenuAction::RunCommand("tools.json_to_yaml".into()),
+                        ),
+                        item(
+                            "YAML → JSON",
+                            MenuAction::RunCommand("tools.yaml_to_json".into()),
+                        ),
+                        item(
+                            "JSON → TOML",
+                            MenuAction::RunCommand("tools.json_to_toml".into()),
+                        ),
+                        item(
+                            "TOML → JSON",
+                            MenuAction::RunCommand("tools.toml_to_json".into()),
+                        ),
+                    ],
                 ),
                 MenuEntry::Separator,
                 item("对比两个标签页", MenuAction::CompareTabs),
@@ -600,6 +711,41 @@ mod tests {
                 entry,
                 MenuEntry::Item { action, .. }
                     if *action == MenuAction::RunCommand(id.into())
+            )));
+        }
+    }
+    #[test]
+    fn menus_expose_search_folder_settings_bookmarks_and_tools() {
+        let specs = menu_specs(&[], &[]);
+        let file = specs.iter().find(|spec| spec.label == "文件").unwrap();
+        for id in ["file.open_folder", "app.settings"] {
+            assert!(file.entries.iter().any(|entry| matches!(
+                entry,
+                MenuEntry::Item { action, .. }
+                    if *action == MenuAction::RunCommand(id.into())
+            )));
+        }
+        let search = specs.iter().find(|spec| spec.label == "搜索").unwrap();
+        assert!(search.entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { action, .. }
+                if *action == MenuAction::RunCommand("search.in_files".into())
+        )));
+        let edit = specs.iter().find(|spec| spec.label == "编辑").unwrap();
+        assert!(edit.entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Submenu { label, .. } if label == "书签"
+        )));
+        let view = specs.iter().find(|spec| spec.label == "视图").unwrap();
+        assert!(view.entries.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Submenu { label, .. } if label == "代码折叠"
+        )));
+        let tools = specs.iter().find(|spec| spec.label == "工具").unwrap();
+        for label in ["哈希", "进制转换", "结构化转换"] {
+            assert!(tools.entries.iter().any(|entry| matches!(
+                entry,
+                MenuEntry::Submenu { label: sub, .. } if sub == label
             )));
         }
     }

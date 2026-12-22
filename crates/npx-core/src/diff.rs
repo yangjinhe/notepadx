@@ -55,6 +55,18 @@ pub struct DiffResult {
     pub stats: DiffStats,
 }
 
+impl DiffResult {
+    /// 返回所有差异行（非 Equal 行）在 `rows` 中的索引，供差异跳转使用。
+    pub fn change_rows(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !matches!(row.change, LineChange::Equal))
+            .map(|(index, _)| index)
+            .collect()
+    }
+}
+
 /// 比较两份文本文档。
 pub fn diff_documents(old: &Document, new: &Document) -> DiffResult {
     diff_texts(old.content(), new.content())
@@ -258,5 +270,14 @@ mod tests {
         b.set_content("one\nthree");
         let result = diff_documents(&a, &b);
         assert!(!result.rows.is_empty());
+    }
+    #[test]
+    fn change_rows_skips_equal_lines() {
+        let result = diff_texts("a\nb\n", "a\nc\nd\n");
+        let rows = result.change_rows();
+        assert!(!rows.is_empty());
+        assert!(rows
+            .iter()
+            .all(|idx| !matches!(result.rows[*idx].change, LineChange::Equal)));
     }
 }

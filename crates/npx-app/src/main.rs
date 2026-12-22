@@ -70,6 +70,10 @@ fn main() -> ExitCode {
         initial_files: parsed.files,
         initial_diff: parsed.diff,
         portable,
+        initial_goto: parsed.goto,
+        initial_find: parsed.find,
+        initial_encoding: parsed.encoding,
+        initial_eol: parsed.eol,
         open_urls,
     };
 

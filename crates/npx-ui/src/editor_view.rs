@@ -1,11 +1,18 @@
 //! 编辑器视图槽：把 gpui-component `EditorState` 与核心 `Document` 绑定并处理输入同步。
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::component::input::{
-    EditorState, InputEvent, TextDecoration, TextDecorationCollection,
+    EditorState, InputEvent, LineDecoration, LineDecorationCollection, LineDecorationProvider,
+    TextDecoration, TextDecorationCollection,
 };
-use gpui_kit::{rgba, AppContext as _, Context, Entity, HighlightStyle, Subscription, Window};
+use gpui_kit::{
+    component::ActiveTheme as _, rgba, App, AppContext as _, Context, Entity, HighlightStyle,
+    Subscription, Window,
+};
 use npx_core::Document;
 
 use crate::workspace::Workspace;
@@ -21,11 +28,45 @@ pub struct EditorSlot {
     match_highlights: Option<TextDecorationCollection>,
     /// 监听编辑器状态变化（选区移动、输入等）并刷新高亮；仅用于保持订阅存活。
     _highlight_subscription: Subscription,
+    /// 书签所在零起始行号；与行装饰 provider 共享，便于切换时立即重绘。
+    pub bookmarks: Rc<RefCell<BTreeSet<usize>>>,
+    /// 书签行装饰集合；仅用于保持集合句柄存活。
+    _bookmark_collection: LineDecorationCollection,
+}
+
+/// 书签行装饰提供者：在 gutter 显示星标并给整行淡色背景。
+struct BookmarkLineProvider {
+    lines: Rc<RefCell<BTreeSet<usize>>>,
+}
+
+impl LineDecorationProvider for BookmarkLineProvider {
+    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let color = cx.theme().primary;
+        let background = cx.theme().primary.opacity(0.08);
+        self.lines
+            .borrow()
+            .range(rows)
+            .map(|&row| {
+                LineDecoration::new(row)
+                    .with_background(background)
+                    .with_gutter_icon("icons/star.svg", color)
+            })
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
 }
 
 impl EditorSlot {
     /// 根据文档内容与语法创建编辑器，并订阅文本变化回写核心文档。
-    pub fn new(doc: &Document, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    pub fn new(
+        doc: &Document,
+        window: &mut Window,
+        word_wrap: bool,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
         let doc_id = doc.id();
         let content = doc.content().to_string();
         let language = doc.syntax().highlighter_language().to_string();
@@ -34,6 +75,9 @@ impl EditorSlot {
                 .default_value(content)
                 .language(language)
         });
+        if word_wrap {
+            state.update(cx, |state, cx| state.set_soft_wrap(true, window, cx));
+        }
         let subscription = cx.subscribe(
             &state,
             move |this: &mut Workspace, _state, event: &InputEvent, cx| {
@@ -46,13 +90,85 @@ impl EditorSlot {
         let highlight_subscription = cx.observe(&state, move |this: &mut Workspace, _state, cx| {
             this.refresh_editor_match_highlights(doc_id, cx);
         });
+        let bookmarks = Rc::new(RefCell::new(BTreeSet::new()));
+        let bookmark_collection = state.update(cx, |state, cx| {
+            state.create_line_decorations_collection(
+                Rc::new(BookmarkLineProvider {
+                    lines: bookmarks.clone(),
+                }),
+                cx,
+            )
+        });
         Self {
             state,
             applied_revision: doc.revision(),
             subscription,
             match_highlights: None,
             _highlight_subscription: highlight_subscription,
+            bookmarks,
+            _bookmark_collection: bookmark_collection,
         }
+    }
+
+    /// 切换当前行书签并返回切换后的状态（true 表示添加）。
+    pub fn toggle_bookmark(&self, cx: &mut Context<Workspace>) -> Option<(usize, bool)> {
+        let line = self.state.read(cx).cursor_position().line as usize;
+        let inserted = {
+            let mut bookmarks = self.bookmarks.borrow_mut();
+            if bookmarks.remove(&line) {
+                false
+            } else {
+                bookmarks.insert(line);
+                true
+            }
+        };
+        self.state.update(cx, |_, cx| cx.notify());
+        Some((line, inserted))
+    }
+
+    /// 清空当前标签页全部书签，返回清除数量。
+    pub fn clear_bookmarks(&self, cx: &mut Context<Workspace>) -> usize {
+        let removed = {
+            let mut bookmarks = self.bookmarks.borrow_mut();
+            let count = bookmarks.len();
+            bookmarks.clear();
+            count
+        };
+        if removed > 0 {
+            self.state.update(cx, |_, cx| cx.notify());
+        }
+        removed
+    }
+
+    /// 返回排序后的书签行号列表。
+    pub fn bookmark_lines(&self) -> Vec<usize> {
+        self.bookmarks.borrow().iter().copied().collect()
+    }
+
+    /// 查找下一处书签（循环），当前行为可选排除项。
+    pub fn next_bookmark_line(&self, current_line: usize) -> Option<usize> {
+        let bookmarks = self.bookmarks.borrow();
+        if bookmarks.is_empty() {
+            return None;
+        }
+        bookmarks
+            .range((current_line + 1)..)
+            .next()
+            .copied()
+            .or_else(|| bookmarks.iter().next().copied())
+    }
+
+    /// 查找上一处书签（循环）。
+    pub fn prev_bookmark_line(&self, current_line: usize) -> Option<usize> {
+        let bookmarks = self.bookmarks.borrow();
+        if bookmarks.is_empty() {
+            return None;
+        }
+        bookmarks
+            .range(..current_line)
+            .next_back()
+            .copied()
+            .or_else(|| bookmarks.iter().next_back().copied())
     }
 
     /// 根据当前选区刷新同内容高亮：选中单个单词或单行内容时，

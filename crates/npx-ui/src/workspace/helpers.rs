@@ -55,7 +55,51 @@ pub(super) fn build_editor_context_menu(
                 .menu("格式化 XML", context_menu_command("tools.xml_format"))
                 .menu("格式化 HTML", context_menu_command("tools.html_format"))
                 .menu("排序行", context_menu_command("tools.sort_lines"))
-                .menu("行去重", context_menu_command("tools.dedupe_lines")),
+                .menu("行去重", context_menu_command("tools.dedupe_lines"))
+                .separator()
+                .submenu(
+                    "哈希",
+                    NativeMenu::new()
+                        .menu("MD5", context_menu_command("tools.hash_md5"))
+                        .menu("SHA-1", context_menu_command("tools.hash_sha1"))
+                        .menu("SHA-256", context_menu_command("tools.hash_sha256")),
+                )
+                .submenu(
+                    "进制转换",
+                    NativeMenu::new()
+                        .menu(
+                            "十进制 → 十六进制",
+                            context_menu_command("tools.radix_dec_hex"),
+                        )
+                        .menu(
+                            "十六进制 → 十进制",
+                            context_menu_command("tools.radix_hex_dec"),
+                        )
+                        .menu(
+                            "十进制 → 二进制",
+                            context_menu_command("tools.radix_dec_bin"),
+                        )
+                        .menu(
+                            "二进制 → 十进制",
+                            context_menu_command("tools.radix_bin_dec"),
+                        )
+                        .menu(
+                            "十进制 → 八进制",
+                            context_menu_command("tools.radix_dec_oct"),
+                        )
+                        .menu(
+                            "八进制 → 十进制",
+                            context_menu_command("tools.radix_oct_dec"),
+                        ),
+                )
+                .submenu(
+                    "结构化转换",
+                    NativeMenu::new()
+                        .menu("JSON → YAML", context_menu_command("tools.json_to_yaml"))
+                        .menu("YAML → JSON", context_menu_command("tools.yaml_to_json"))
+                        .menu("JSON → TOML", context_menu_command("tools.json_to_toml"))
+                        .menu("TOML → JSON", context_menu_command("tools.toml_to_json")),
+                ),
         )
         .submenu("文件类型", language_menu)
         .separator()
@@ -70,6 +114,8 @@ pub(super) fn display_category(category: &str) -> &str {
         "view" => "视图",
         "tools" => "工具",
         "plugins" => "插件",
+        "search" => "搜索",
+        "app" => "应用",
         "language" => "语言",
         _ => category,
     }
@@ -185,6 +231,57 @@ pub(super) fn load_plugin_settings(data_dir: &Path) -> PluginSettingsMap {
         return HashMap::new();
     };
     serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// 读取应用级偏好；文件不存在或损坏时使用默认值。
+pub(super) fn load_app_settings(data_dir: &Path) -> AppSettings {
+    let path = data_dir.join(APP_SETTINGS_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return AppSettings::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// 原子写入应用级偏好设置。
+pub(super) fn save_app_settings(data_dir: &Path, settings: &AppSettings) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|err| err.to_string())?;
+    write_atomic(&data_dir.join(APP_SETTINGS_FILE), &bytes).map_err(|err| err.to_string())
+}
+
+/// 读取最近文件夹工作区状态；不存在或损坏时返回错误由调用方忽略。
+pub(super) fn load_folder_session(data_dir: &Path) -> Result<FolderSession, String> {
+    let path = data_dir.join(FOLDER_SESSION_FILE);
+    let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|err| err.to_string())
+}
+
+/// 原子写入最近文件夹工作区状态。
+pub(super) fn save_folder_session(data_dir: &Path, session: &FolderSession) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(session).map_err(|err| err.to_string())?;
+    write_atomic(&data_dir.join(FOLDER_SESSION_FILE), &bytes).map_err(|err| err.to_string())
+}
+
+/// 从 data_dir/authorized_plugins.json 加载已授权插件 ID 集合。
+pub(super) fn load_authorized_plugins(data_dir: &Path) -> HashSet<String> {
+    let path = data_dir.join(AUTHORIZED_PLUGINS_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return HashSet::new();
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+/// 原子写入已授权插件 ID 集合（排序后保存，保证文件稳定）。
+pub(super) fn save_authorized_plugins(
+    data_dir: &Path,
+    authorized: &HashSet<String>,
+) -> Result<(), String> {
+    let mut ids: Vec<String> = authorized.iter().cloned().collect();
+    ids.sort();
+    let bytes = serde_json::to_vec_pretty(&ids).map_err(|err| err.to_string())?;
+    write_atomic(&data_dir.join(AUTHORIZED_PLUGINS_FILE), &bytes).map_err(|err| err.to_string())
 }
 
 pub(super) fn home_dir() -> Option<PathBuf> {

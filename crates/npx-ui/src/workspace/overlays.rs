@@ -301,6 +301,91 @@ impl Workspace {
             layers.push(backdrop().child(panel).into_any_element());
         }
 
+        if self.show_settings {
+            layers.push(
+                backdrop()
+                    .child(self.render_settings_dialog(cx))
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(request) = &self.pending_plugin_auth {
+            let plugin_name = request.plugin_name.clone();
+            let permissions = request.permissions.clone();
+            let mut panel = modal_panel(cx, 520.)
+                .child(Label::new(format!("插件 {plugin_name} 请求权限")).text_lg())
+                .child(
+                    Label::new("该插件首次使用受保护能力，确认后才会执行当前命令：")
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                );
+            for permission in permissions {
+                panel = panel.child(
+                    Label::new(format!("• {permission}"))
+                        .text_sm()
+                        .text_color(cx.theme().foreground),
+                );
+            }
+            panel = panel.child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("plugin-auth-deny")
+                            .ghost()
+                            .label("拒绝")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.deny_pending_plugin_auth(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("plugin-auth-allow")
+                            .primary()
+                            .label("允许并继续")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.allow_pending_plugin_auth(cx);
+                            })),
+                    ),
+            );
+            layers.push(backdrop().child(panel).into_any_element());
+        }
+
+        if let Some(change) = &self.pending_external_change {
+            let title = change.title.clone();
+            let panel = modal_panel(cx, 480.)
+                .child(Label::new("文件已被外部修改").text_lg())
+                .child(
+                    Label::new(format!(
+                        "“{title}”在磁盘上已被其他程序修改。\n重新加载会丢弃当前未保存的更改。"
+                    ))
+                    .text_sm(),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("external-change-ignore")
+                                .ghost()
+                                .label("忽略")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.ignore_pending_external_change(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("external-change-reload")
+                                .primary()
+                                .label("重新加载")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.reload_pending_external_change(window, cx);
+                                })),
+                        ),
+                );
+            layers.push(backdrop().child(panel).into_any_element());
+        }
+
         if let Some(pending) = &self.pending_tab_close {
             let title = pending.title.clone();
             let panel = modal_panel(cx, 460.)

@@ -8,7 +8,7 @@
 - 目标平台：Windows 10/11、macOS（Apple Silicon / Intel）、Linux（Wayland / X11）
 - 许可证：MITNC-1.0（MIT + NO CLAUDE，详见 [LICENSE](LICENSE)）
 
-> 对原实施计划的可行性评估与当前实现范围，见 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)；后续计划见 [`docs/ROADMAP.md`](docs/ROADMAP.md)；架构说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；插件开发见 [`docs/PLUGIN_DEV.md`](docs/PLUGIN_DEV.md)。
+> 对原实施计划的可行性评估与当前实现范围，见 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)；后续计划见 [`docs/ROADMAP.md`](docs/ROADMAP.md)；阶段 0 基线见 [`docs/BASELINE.md`](docs/BASELINE.md)；架构说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；插件开发见 [`docs/PLUGIN_DEV.md`](docs/PLUGIN_DEV.md)。
 
 ## 已实现能力（当前代码）
 
@@ -23,14 +23,14 @@
 | 换行符探测、LF/CRLF/CR 切换、保存时按编码/EOL 写回 | ✅ |
 | Session 草稿自动持久化：500ms 防抖 + 原子 `rename` + 崩溃残余 `.tmp` 容错 + 外部修改检测 | ✅ |
 | 行列级 + 字符级 Diff，支持两个未命名标签页/任意文本文档 | ✅ |
-| 文本工作台：排序/去重/空行/行尾空白、正则查找替换、JSON/XML/HTML/YAML/TOML/CSV 格式化、Base64/URL/Hex/JWT | ✅ |
+| 文本工作台：排序/去重/空行/行尾空白、正则查找替换、JSON/XML/HTML/YAML/TOML/CSV 格式化、Base64/URL/Hex/JWT、MD5/SHA-1/SHA-256、进制转换、JSON/YAML/TOML 互转 | ✅ |
 | 插件协议：`manifest.json`、声明式权限、HTTP 域名白名单（禁用重定向）、`HostBridge` | ✅ |
 | QuickJS 运行时：每插件独立运行时/上下文、32MB 内存上限、死循环超时中断、沙箱测试 | ✅ |
 | 插件热重载、内置 3 款插件（`ai-transform` / `json-yaml-tools` / `text-utils`） | ✅ |
-| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单、选中同内容高亮、XML/HTML/JSON 格式化）、侧栏与 Markdown 大纲、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、关于弹窗与版本更新检查、状态栏 | ✅ |
-| 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、多文件） | ✅ |
+| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单、选中同内容高亮、书签与折叠）、侧栏（文档、只读文件夹工作区、在文件中搜索、书签、Markdown 大纲、插件）、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff（差异跳转）、Inline Diff Accept/Reject、全局设置、插件首次授权、外部文件修改监控、关于弹窗与版本更新检查、状态栏 | ✅ |
+| 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、`--goto L[,C]`、`--find TEXT`、`--encoding NAME`、`--eol STYLE`、多文件） | ✅ |
 | GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |
-| 三端真机 IME 验证、列块编辑、单实例、原生菜单/托盘、安装包签名、AppImage/MSI、设置页与授权弹窗 | ⏳ 见 [`docs/ROADMAP.md`](docs/ROADMAP.md) |
+| 批量替换、三端真机 IME 验证、列块编辑/多光标、单实例、原生菜单/托盘、安装包签名、AppImage/MSI | ⏳ 见 [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
 ## 快速开始
 
@@ -69,6 +69,7 @@ sudo apt-get install -y \
 | `Ctrl/Cmd + W` | 关闭当前标签页 |
 | `Cmd/Ctrl + Q` | 退出应用 |
 | `Ctrl/Cmd + F` | 查找/替换条 |
+| `Ctrl/Cmd + Shift + F` | 在文件中搜索 |
 | `Ctrl/Cmd + Shift + P` | 命令面板（内置命令 + 插件命令） |
 | `Ctrl/Cmd + Shift + B` | 显示/隐藏侧边栏（标签、Markdown 大纲、插件） |
 | `Ctrl + Shift + D` | 对比两个标签页 |
@@ -87,6 +88,10 @@ sudo apt-get install -y \
   - `session/manifest.json` + `session/drafts/<doc-id>.txt`：自动恢复的草稿与标签状态
   - `updater.json`：自动检查更新开关（默认开启）
   - `recent_files.json`：最近打开文件列表
+  - `settings.json`：插件级设置（AI 插件 `baseUrl` / `apiKey` / `model` 等）
+  - `authorized_plugins.json`：已通过首次权限确认的插件 ID
+  - `folder_state.json`：最近打开的文件夹工作区与展开目录
+  - `app_settings.json`：应用级偏好（自动换行等）
   - `plugins/<plugin-id>/manifest.json` + 入口 JS：外部插件目录，启动或“重载插件”时加载
 
 ## 文件打开与文件类型

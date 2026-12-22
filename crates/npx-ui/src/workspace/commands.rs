@@ -279,6 +279,45 @@ impl Workspace {
             return;
         }
         match id {
+            "file.open_folder" => self.open_folder_dialog(cx),
+            "search.in_files" => {
+                self.show_sidebar = true;
+                let input = self.search.query_input.clone();
+                if let Some(window) = window.as_deref_mut() {
+                    self.focus_input(&input, window, cx);
+                }
+                cx.notify();
+            }
+            "app.settings" => self.open_settings(cx),
+            "edit.toggle_bookmark" => self.toggle_bookmark(cx),
+            "edit.clear_bookmarks" => self.clear_bookmarks(cx),
+            "edit.next_bookmark" => {
+                if let Some(window) = window.as_deref_mut() {
+                    self.jump_to_bookmark(true, window, cx);
+                }
+            }
+            "edit.prev_bookmark" => {
+                if let Some(window) = window.as_deref_mut() {
+                    self.jump_to_bookmark(false, window, cx);
+                }
+            }
+            "view.fold_all" => self.fold_all(cx),
+            "view.unfold_all" => self.unfold_all(cx),
+            "view.fold_level_1" => self.fold_at_level(1, cx),
+            "view.fold_level_2" => self.fold_at_level(2, cx),
+            "tools.hash_md5" => self.apply_text_tool("hash_md5", cx),
+            "tools.hash_sha1" => self.apply_text_tool("hash_sha1", cx),
+            "tools.hash_sha256" => self.apply_text_tool("hash_sha256", cx),
+            "tools.radix_dec_hex" => self.apply_text_tool("radix_dec_hex", cx),
+            "tools.radix_hex_dec" => self.apply_text_tool("radix_hex_dec", cx),
+            "tools.radix_dec_bin" => self.apply_text_tool("radix_dec_bin", cx),
+            "tools.radix_bin_dec" => self.apply_text_tool("radix_bin_dec", cx),
+            "tools.radix_dec_oct" => self.apply_text_tool("radix_dec_oct", cx),
+            "tools.radix_oct_dec" => self.apply_text_tool("radix_oct_dec", cx),
+            "tools.json_to_yaml" => self.apply_text_tool("json_to_yaml", cx),
+            "tools.yaml_to_json" => self.apply_text_tool("yaml_to_json", cx),
+            "tools.json_to_toml" => self.apply_text_tool("json_to_toml", cx),
+            "tools.toml_to_json" => self.apply_text_tool("toml_to_json", cx),
             "file.new" => {
                 if let Some(window) = window.as_deref_mut() {
                     self.new_tab(window, cx);
@@ -349,7 +388,18 @@ impl Workspace {
         }
     }
 
+    /// 插件命令入口：先经过首次权限确认，再执行实际命令。
     pub(super) fn run_plugin_command(
+        &mut self,
+        plugin_id: &str,
+        command_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_plugin_command(plugin_id, command_id, cx);
+    }
+
+    /// 已通过授权检查后，在后台运行时中执行插件命令。
+    pub(super) fn execute_plugin_command_authorized(
         &mut self,
         plugin_id: &str,
         command_id: &str,

@@ -5,8 +5,10 @@ pub mod diff;
 pub mod document;
 pub mod encoding;
 pub mod error;
+pub mod hash;
 pub mod html_format;
 pub mod language;
+pub mod search;
 pub mod session;
 pub mod workbench;
 
@@ -23,13 +25,19 @@ pub use encoding::{
     has_bom_for_encoding, DetectedEncoding,
 };
 pub use error::{CoreError, Result};
+pub use hash::{hash_bytes, hash_text, HashAlgorithm};
 pub use html_format::format_html;
+pub use search::{
+    glob_matches, parse_glob_list, search_files, FileSearchMatch, FileSearchOptions,
+    FileSearchReport,
+};
 pub use session::{
     CursorState, RestoredSession, SessionStore, SessionTabState, SESSION_FORMAT_VERSION,
 };
 pub use workbench::{
-    base64_decode, base64_encode, decode_jwt, dedupe_lines, find_matches, format_csv, format_json,
-    format_toml, format_xml, format_yaml, hex_decode, hex_encode, json_to_toml, json_to_yaml,
-    remove_empty_lines, replace_all, sort_lines, toml_to_json, trim_trailing_whitespace,
-    url_decode, url_encode, yaml_to_json, MatchRange, ReplaceOutcome, SearchOptions, SortOptions,
+    base64_decode, base64_encode, convert_radix, decode_jwt, dedupe_lines, find_matches,
+    format_csv, format_json, format_toml, format_xml, format_yaml, hex_decode, hex_encode,
+    json_to_toml, json_to_yaml, remove_empty_lines, replace_all, sort_lines, toml_to_json,
+    trim_trailing_whitespace, url_decode, url_encode, yaml_to_json, MatchRange, ReplaceOutcome,
+    SearchOptions, SortOptions,
 };

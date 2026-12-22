@@ -261,6 +261,379 @@ impl Workspace {
             }
         }
 
+        // 文件夹工作区：只读文件树，支持展开/收起、打开文件、刷新与右键搜索。
+        let folder_section = match &self.folder {
+            Some(folder) => {
+                let rows = folder.visible_rows();
+                let total_rows = rows.len();
+                let mut tree = v_flex().w_full().px_2().gap(px(1.));
+                for row in rows.into_iter().take(300) {
+                    let depth = row.depth;
+                    let path = row.path.clone();
+                    let name = row.name.clone();
+                    let path_for_ctx = path.to_string_lossy().into_owned();
+                    if row.is_dir {
+                        let expanded = folder.is_expanded(&row.path);
+                        let path_for_toggle = path.clone();
+                        let path_for_search = path.clone();
+                        let row_id = format!("folder-dir-{}", path.display());
+                        let path_ctx_search = path_for_ctx.clone();
+                        let path_ctx_reveal = path_for_ctx;
+                        tree = tree.child(
+                            h_flex()
+                                .id(row_id)
+                                .w_full()
+                                .items_center()
+                                .gap_0p5()
+                                .rounded(px(4.))
+                                .pl(px(2. + depth as f32 * 12.))
+                                .child(
+                                    Button::new(format!("folder-toggle-{}", path.display()))
+                                        .ghost()
+                                        .compact()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .justify_start()
+                                        .icon(if expanded {
+                                            IconName::FolderOpen
+                                        } else {
+                                            IconName::Folder
+                                        })
+                                        .label(name)
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.toggle_folder_dir(&path_for_toggle, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(format!("folder-search-{}", path.display()))
+                                        .ghost()
+                                        .compact()
+                                        .icon(IconName::Search)
+                                        .tooltip("在文件夹中搜索")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.set_search_root(path_for_search.clone(), cx);
+                                            let input = this.search.query_input.clone();
+                                            this.focus_input(&input, window, cx);
+                                        })),
+                                )
+                                .context_menu(move |menu, _window, _cx| {
+                                    menu.item(PopupMenuItem::new("在文件夹中搜索").action(
+                                        Box::new(SearchInFolder {
+                                            path: path_ctx_search.clone(),
+                                        }),
+                                    ))
+                                    .item(
+                                        PopupMenuItem::new("在文件管理器中显示").action(Box::new(
+                                            RevealPath {
+                                                path: path_ctx_reveal.clone(),
+                                            },
+                                        )),
+                                    )
+                                }),
+                        );
+                    } else {
+                        let path_for_open = path.clone();
+                        tree = tree.child(
+                            Button::new(format!("folder-file-{}", path.display()))
+                                .ghost()
+                                .compact()
+                                .w_full()
+                                .justify_start()
+                                .icon(IconName::FileText)
+                                .label(name)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_file_path(path_for_open.clone(), Some(window), cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                if total_rows > 300 {
+                    tree = tree.child(
+                        Label::new(format!("仅显示前 300 项，共 {total_rows} 项"))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    );
+                }
+                let root_name = folder
+                    .root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| folder.root.display().to_string());
+                let root_for_search = folder.root.clone();
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .mt_3()
+                            .px_3()
+                            .mb_1()
+                            .child(
+                                Label::new("工作区")
+                                    .text_xs()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(
+                                        Button::new("folder-search-root")
+                                            .ghost()
+                                            .compact()
+                                            .icon(IconName::Search)
+                                            .tooltip("在文件夹中搜索")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.set_search_root(root_for_search.clone(), cx);
+                                                let input = this.search.query_input.clone();
+                                                this.focus_input(&input, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("folder-refresh")
+                                            .ghost()
+                                            .compact()
+                                            .icon(IconName::RefreshCw)
+                                            .tooltip("刷新文件夹")
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.refresh_folder(cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Label::new(root_name)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .mx_3(),
+                    )
+                    .child(tree)
+                    .into_any_element()
+            }
+            None => v_flex()
+                .w_full()
+                .gap_1()
+                .mt_3()
+                .px_3()
+                .child(
+                    Label::new("工作区")
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    Button::new("folder-open-sidebar")
+                        .ghost()
+                        .compact()
+                        .w_full()
+                        .justify_start()
+                        .icon(IconName::FolderOpen)
+                        .label("打开文件夹...")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.open_folder_dialog(cx);
+                        })),
+                )
+                .child(
+                    Label::new("尚未打开文件夹")
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .into_any_element(),
+        };
+
+        // 在文件中搜索：查询/包含/排除输入、选项与可点击结果。
+        let search_root_text = self
+            .search
+            .root
+            .clone()
+            .or_else(|| self.folder.as_ref().map(|folder| folder.root.clone()))
+            .map(|path| format!("范围: {}", path.display()))
+            .unwrap_or_else(|| "范围: 当前文件所在目录".into());
+        let mut search_section = v_flex()
+            .w_full()
+            .gap_1()
+            .mt_4()
+            .child(
+                Label::new("在文件中搜索")
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .mx_3()
+                    .mb_1(),
+            )
+            .child(
+                Label::new(search_root_text)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .mx_3(),
+            )
+            .child(
+                div().px_2().child(
+                    Input::new(&self.search.query_input)
+                        .w_full()
+                        .small()
+                        .cleanable(true)
+                        .prefix(IconName::Search),
+                ),
+            )
+            .child(
+                v_flex()
+                    .px_2()
+                    .gap_1()
+                    .child(Input::new(&self.search.include_input).w_full().small())
+                    .child(Input::new(&self.search.exclude_input).w_full().small()),
+            )
+            .child(
+                h_flex()
+                    .px_2()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Checkbox::new("search-case")
+                            .label("Aa")
+                            .checked(self.search.case_sensitive)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.search.case_sensitive = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("search-word")
+                            .label("全词")
+                            .checked(self.search.whole_word)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.search.whole_word = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("search-regex")
+                            .label(".*")
+                            .checked(self.search.regex)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.search.regex = *checked;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child({
+                let action_button: AnyElement = if self.search.running {
+                    Button::new("search-cancel")
+                        .ghost()
+                        .compact()
+                        .label("取消搜索")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.cancel_folder_search(cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    Button::new("search-run")
+                        .primary()
+                        .compact()
+                        .label("搜索")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.start_folder_search(cx);
+                        }))
+                        .into_any_element()
+                };
+                h_flex().w_full().px_2().child(action_button)
+            });
+        if let Some(status) = &self.search.status {
+            search_section = search_section.child(
+                Label::new(status.clone())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .mx_3(),
+            );
+        }
+        if let Some(report) = &self.search.report {
+            let mut results = v_flex().w_full().px_2().gap(px(1.));
+            let mut last_path: Option<&Path> = None;
+            for item in report.matches.iter().take(200) {
+                if last_path != Some(item.path.as_path()) {
+                    last_path = Some(item.path.as_path());
+                    let file_label = item
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| item.path.display().to_string());
+                    results = results.child(
+                        Label::new(file_label)
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .mt_1(),
+                    );
+                }
+                let path = item.path.clone();
+                let line = item.line;
+                let column = item.column;
+                let label = format!("{}:{}  {}", item.line, item.column, item.line_text.trim());
+                results = results.child(
+                    Button::new(format!(
+                        "search-hit-{}:{}:{}",
+                        item.path.display(),
+                        item.line,
+                        item.column
+                    ))
+                    .ghost()
+                    .compact()
+                    .w_full()
+                    .justify_start()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.jump_to_search_match(path.clone(), line, column, window, cx);
+                    })),
+                );
+            }
+            if report.matches.len() > 200 {
+                results = results.child(
+                    Label::new(format!("仅显示前 200 条，共 {} 条", report.matches.len()))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                );
+            }
+            search_section = search_section.child(results);
+        }
+
+        // 书签列表：仅显示当前活动文档的书签行。
+        let bookmarks = self.active_bookmark_lines(cx);
+        let bookmark_section = (!bookmarks.is_empty()).then(|| {
+            let mut list = v_flex().w_full().px_2().gap(px(1.));
+            for line in bookmarks {
+                list = list.child(
+                    Button::new(format!("sidebar-bookmark-{line}"))
+                        .ghost()
+                        .compact()
+                        .w_full()
+                        .justify_start()
+                        .label(format!("★ 第 {} 行", line + 1))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.jump_to_line(line, window, cx);
+                        })),
+                );
+            }
+            v_flex()
+                .w_full()
+                .gap_1()
+                .mt_4()
+                .child(
+                    Label::new("书签")
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .mx_3()
+                        .mb_1(),
+                )
+                .child(list)
+                .into_any_element()
+        });
+
         let outline = self
             .documents
             .active()
@@ -305,7 +678,7 @@ impl Workspace {
 
         v_flex()
             .id("sidebar-scroll")
-            .w(px(240.))
+            .w(px(300.))
             .h_full()
             .flex_none()
             .border_r_1()
@@ -322,6 +695,9 @@ impl Workspace {
                     .mb_1(),
             )
             .child(v_flex().w_full().px_2().gap(px(2.)).children(doc_buttons))
+            .child(folder_section)
+            .child(search_section)
+            .when_some(bookmark_section, |this, section| this.child(section))
             .when(!outline_elements.is_empty(), |this| {
                 this.child(
                     Label::new("大纲")
@@ -632,6 +1008,42 @@ impl Workspace {
                             .items_center()
                             .gap_1()
                             .child(
+                                Button::new("diff-prev-change")
+                                    .ghost()
+                                    .compact()
+                                    .label("上一处差异")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if let Some((index, total)) = this
+                                            .side_by_side_diff
+                                            .as_mut()
+                                            .and_then(|diff| diff.jump_change(false))
+                                        {
+                                            this.status = StatusMessage::info(format!(
+                                                "差异 {index}/{total}"
+                                            ));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("diff-next-change")
+                                    .ghost()
+                                    .compact()
+                                    .label("下一处差异")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if let Some((index, total)) = this
+                                            .side_by_side_diff
+                                            .as_mut()
+                                            .and_then(|diff| diff.jump_change(true))
+                                        {
+                                            this.status = StatusMessage::info(format!(
+                                                "差异 {index}/{total}"
+                                            ));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 Button::new("reselect-diff")
                                     .ghost()
                                     .compact()
@@ -659,6 +1071,7 @@ impl Workspace {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_scroll()
+                    .track_scroll(&diff.scroll_handle)
                     .p_2()
                     .child(
                         v_flex()
@@ -673,7 +1086,11 @@ impl Workspace {
                                     .child(div().w(px(40.)).child("#"))
                                     .child(div().flex_1().px_1().child(diff.right_title.clone())),
                             )
-                            .child(render_diff_rows(&diff.result, cx)),
+                            .child(render_diff_rows_with_current(
+                                &diff.result,
+                                diff.current_row,
+                                cx,
+                            )),
                     ),
             )
             .into_any_element()

@@ -1,7 +1,8 @@
 //! 主工作区视图：标签栏、编辑器、查找替换、侧边栏、命令面板、Diff 与插件桥接。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use gpui_kit::component::input::{
     Redo, SelectAll, Undo,
 };
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, ResizableState};
 use gpui_kit::component::status_bar::StatusBar;
@@ -26,11 +27,13 @@ use gpui_kit::{
     ExternalPaths, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
     PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use npx_core::document::write_atomic;
+use npx_core::document::{disk_fingerprint, write_atomic, DiskFingerprint};
 use npx_core::{
-    diff_texts, encoding_by_name, format_html, format_json, format_xml, sort_lines,
-    CommandRegistry, CommandSource, CursorState, DocumentId, DocumentStore, LineEnding,
-    MarkdownViewMode, SessionStore, SortOptions, SyntaxId,
+    convert_radix, diff_texts, encoding_by_name, format_html, format_json, format_xml, hash_text,
+    json_to_toml, json_to_yaml, parse_glob_list, search_files, sort_lines, toml_to_json,
+    yaml_to_json, CommandRegistry, CommandSource, CursorState, DocumentId, DocumentStore,
+    FileSearchOptions, FileSearchReport, HashAlgorithm, LineEnding, MarkdownViewMode, SessionStore,
+    SortOptions, SyntaxId,
 };
 use npx_plugin_api::{
     DiffScope, HostBridge, HostError, PluginRuntime as _, RuntimeConfig, Selection, ToastLevel,
@@ -40,22 +43,29 @@ use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use url::Url;
 
+use crate::app_settings::AppSettings;
 use crate::bridge::{BridgeRequest, PluginSettingsMap, UiHostBridge};
 use crate::builtins::BUILTIN_PLUGINS;
 use crate::command_palette::CommandPaletteState;
-use crate::diff_view::{render_diff_rows, stats_text, SideBySideDiffView};
+use crate::diff_view::{
+    render_diff_rows, render_diff_rows_with_current, stats_text, SideBySideDiffView,
+};
 use crate::editor_view::EditorSlot;
 use crate::find_bar::FindState;
+use crate::folder::{FolderSession, FolderState};
 use crate::markdown_view::{extract_outline, outline_label, preview_element};
 use crate::menus;
 use crate::plugin_modal::{PendingDiffProposal, PendingPick, PendingPrompt, StatusMessage};
+use crate::search_panel::FileSearchState;
 use crate::updater::{self, UpdateState};
 
 mod about;
 mod commands;
+mod features;
 mod helpers;
 mod overlays;
 mod render;
+mod settings;
 
 use helpers::*;
 
@@ -68,6 +78,7 @@ gpui_kit::actions!(
         SaveFileAsAction,
         CloseTabAction,
         ToggleFindAction,
+        SearchInFilesAction,
         TogglePaletteAction,
         ToggleSidebarAction,
         ToggleMarkdownPreviewAction,
@@ -97,6 +108,20 @@ pub struct OpenRecentFile {
     pub path: String,
 }
 
+/// 在指定目录发起文件内搜索的 Action（文件夹树右键菜单使用）。
+#[derive(Clone, PartialEq, Eq, gpui_kit::Action, Deserialize)]
+#[action(namespace = notepadx, no_json)]
+pub struct SearchInFolder {
+    pub path: String,
+}
+
+/// 在系统文件管理器中显示路径的 Action（文件夹树右键菜单使用）。
+#[derive(Clone, PartialEq, Eq, gpui_kit::Action, Deserialize)]
+#[action(namespace = notepadx, no_json)]
+pub struct RevealPath {
+    pub path: String,
+}
+
 /// 最近打开文件列表最大保留数量。
 const MAX_RECENT_FILES: usize = 12;
 
@@ -111,6 +136,33 @@ struct PendingTabClose {
     id: DocumentId,
     title: String,
 }
+
+/// 文件内搜索后台任务返回主线程的消息。
+struct SearchMessage {
+    epoch: u64,
+    result: Result<FileSearchReport, String>,
+}
+
+/// 插件首次请求受权限能力时的确认弹窗状态。
+struct PluginAuthRequest {
+    plugin_id: String,
+    plugin_name: String,
+    command_id: String,
+    permissions: Vec<String>,
+}
+
+/// 外部文件变更提示弹窗状态。
+struct ExternalChangeDialog {
+    doc_id: DocumentId,
+    title: String,
+}
+
+/// 最近文件夹工作区持久化文件名。
+const FOLDER_SESSION_FILE: &str = "folder_state.json";
+/// 已授权插件列表持久化文件名。
+const AUTHORIZED_PLUGINS_FILE: &str = "authorized_plugins.json";
+/// 应用级偏好设置持久化文件名。
+const APP_SETTINGS_FILE: &str = "app_settings.json";
 
 /// 插件设置弹窗中的单个字段。
 struct SettingFieldState {
@@ -146,6 +198,14 @@ pub struct BootConfig {
     pub initial_files: Vec<PathBuf>,
     pub initial_diff: Option<(PathBuf, PathBuf)>,
     pub portable: bool,
+    /// 命令行指定的打开后跳转位置（1 起始行/列）。
+    pub initial_goto: Option<(u32, u32)>,
+    /// 命令行指定的打开后查找关键词。
+    pub initial_find: Option<String>,
+    /// 命令行强制用于打开首个文件的编码名。
+    pub initial_encoding: Option<String>,
+    /// 命令行强制用于打开首个文件的换行符（lf/crlf/cr）。
+    pub initial_eol: Option<String>,
     /// 平台通过“打开方式/右键打开”传入的文件 URL 队列，由 Workspace 轮询消费。
     pub open_urls: Arc<Mutex<Vec<String>>>,
 }
@@ -233,11 +293,30 @@ pub struct Workspace {
     compare_dialog: Option<CompareDialogState>,
     plugin_settings_dialog: Option<PluginSettingsDialog>,
     pending_tab_close: Option<PendingTabClose>,
+    show_settings: bool,
+    pending_plugin_auth: Option<PluginAuthRequest>,
+    pending_external_change: Option<ExternalChangeDialog>,
+
+    // 文件夹工作区与目录内搜索
+    folder: Option<FolderState>,
+    search: FileSearchState,
+    search_tx: UnboundedSender<SearchMessage>,
+    search_rx: Option<UnboundedReceiver<SearchMessage>>,
+    search_epoch: u64,
+
+    // 插件授权与外部变更忽略记录
+    authorized_plugins: HashSet<String>,
+    external_ignored: HashMap<DocumentId, Option<DiskFingerprint>>,
+    app_settings: AppSettings,
 }
 
 impl Workspace {
     /// 恢复会话、加载内置/外部插件并创建主视图。
     pub fn new(window: &mut Window, cx: &mut Context<Self>, boot: BootConfig) -> Self {
+        let initial_goto = boot.initial_goto;
+        let initial_find = boot.initial_find.clone();
+        let initial_encoding = boot.initial_encoding.clone();
+        let initial_eol = boot.initial_eol.clone();
         // 每个工作区独立的多线程 Tokio runtime 承载 QuickJS 插件任务与异步会话写入。
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -294,11 +373,23 @@ impl Workspace {
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("替换为..."));
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入命令名称..."));
         let prompt_input = cx.new(|cx| InputState::new(window, cx).placeholder("请输入..."));
+        let search_query_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("在文件中搜索..."));
+        let search_include_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("包含 e.g. *.rs"));
+        let search_exclude_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("排除 e.g. target/**"));
+        let search = FileSearchState::new(
+            search_query_input,
+            search_include_input,
+            search_exclude_input,
+        );
 
         // 会话恢复；失败时保留错误提示并使用空白草稿。
         let session = SessionStore::new(boot.data_dir.join("session"));
         let mut documents = DocumentStore::new();
         let mut restored_cursors = HashMap::new();
+        let mut restored_external_changes = Vec::new();
         match session.load() {
             Ok(Some(restored)) => {
                 if !restored.external_changes.is_empty() {
@@ -307,6 +398,7 @@ impl Workspace {
                         restored.external_changes.len()
                     ));
                 }
+                restored_external_changes = restored.external_changes.clone();
                 restored_cursors = restored.cursors;
                 for doc in restored.documents {
                     documents.insert(doc);
@@ -333,6 +425,35 @@ impl Workspace {
                 }
             }
         }
+        // 命令行强制编码/EOL 仅作用于打开完成后的活动文档，避免影响会话中其他标签。
+        if let Some(encoding_name) = &initial_encoding {
+            match encoding_by_name(encoding_name) {
+                Some(encoding) => {
+                    if let Some(doc) = documents.active_mut() {
+                        if doc.path().is_some() {
+                            if let Err(err) = doc.reopen_with_encoding(encoding) {
+                                status =
+                                    StatusMessage::error(format!("以指定编码重新打开失败: {err}"));
+                            }
+                        } else {
+                            doc.convert_to_encoding(encoding, false);
+                        }
+                    }
+                }
+                None => status = StatusMessage::error(format!("未知编码: {encoding_name}")),
+            }
+        }
+        if let Some(eol_name) = &initial_eol {
+            match LineEnding::from_label(eol_name) {
+                Some(eol) => {
+                    if let Some(doc) = documents.active_mut() {
+                        doc.set_initial_line_ending(eol);
+                    }
+                }
+                None => status = StatusMessage::error(format!("未知换行符: {eol_name}")),
+            }
+        }
+
         let mut side_by_side_diff = None;
         if let Some((left, right)) = &boot.initial_diff {
             match (
@@ -380,6 +501,8 @@ impl Workspace {
             KeyBinding::new("cmd-w", CloseTabAction, Some("NotePadX")),
             KeyBinding::new("ctrl-f", ToggleFindAction, Some("NotePadX")),
             KeyBinding::new("cmd-f", ToggleFindAction, Some("NotePadX")),
+            KeyBinding::new("ctrl-shift-f", SearchInFilesAction, Some("NotePadX")),
+            KeyBinding::new("cmd-shift-f", SearchInFilesAction, Some("NotePadX")),
             KeyBinding::new("ctrl-shift-p", TogglePaletteAction, Some("NotePadX")),
             KeyBinding::new("cmd-shift-p", TogglePaletteAction, Some("NotePadX")),
             KeyBinding::new("ctrl-shift-b", ToggleSidebarAction, Some("NotePadX")),
@@ -434,8 +557,35 @@ impl Workspace {
                 }
             },
         );
+        let folder_search_input = search.query_input.clone();
+        let folder_search_sub = cx.subscribe(
+            &folder_search_input,
+            |this: &mut Workspace, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.start_folder_search(cx);
+                }
+            },
+        );
 
         let recent_files = load_recent_files(&boot.data_dir);
+        let folder = load_folder_session(&boot.data_dir)
+            .ok()
+            .and_then(|session: FolderSession| {
+                let root = session.root?;
+                root.is_dir()
+                    .then(|| FolderState::open(root, session.expanded))
+            });
+        let authorized_plugins = load_authorized_plugins(&boot.data_dir);
+        let app_settings = load_app_settings(&boot.data_dir);
+        let mut external_ignored = HashMap::new();
+        for id in restored_external_changes {
+            let current = documents
+                .get(id)
+                .and_then(|doc| doc.path())
+                .and_then(disk_fingerprint);
+            external_ignored.insert(id, current);
+        }
+        let (search_tx, search_rx) = tokio::sync::mpsc::unbounded_channel();
         let updater_config = updater::load_updater_config(&boot.data_dir);
         let (update_tx, update_rx) = tokio::sync::mpsc::unbounded_channel();
         // 恢复的标签若此前处于分栏模式，为其准备独立的面板状态。
@@ -462,7 +612,7 @@ impl Workspace {
             show_about: false,
             side_by_side_diff,
             status,
-            _subscriptions: vec![prompt_sub, palette_sub, search_sub],
+            _subscriptions: vec![prompt_sub, palette_sub, search_sub, folder_search_sub],
             commands,
             plugins,
             runtime,
@@ -480,8 +630,20 @@ impl Workspace {
             compare_dialog: None,
             plugin_settings_dialog: None,
             pending_tab_close: None,
+            show_settings: false,
+            pending_plugin_auth: None,
+            pending_external_change: None,
+            folder,
+            search,
+            search_tx,
+            search_rx: Some(search_rx),
+            search_epoch: 0,
+            authorized_plugins,
+            external_ignored,
+            app_settings,
         };
         workspace.ensure_active_editor(window, cx);
+        workspace.apply_cli_editor_options(initial_goto, initial_find, window, cx);
         for path in &opened_initial_paths {
             workspace.record_recent_file(path, cx);
         }
@@ -590,6 +752,35 @@ impl Workspace {
         })
         .detach();
 
+        // 接收目录搜索后台结果并更新面板。
+        if let Some(mut search_rx) = self.search_rx.take() {
+            cx.spawn(async move |weak, cx| {
+                while let Some(message) = search_rx.recv().await {
+                    if weak
+                        .update(cx, |this, cx| this.handle_search_message(message, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        // 每秒轮询已打开磁盘文件的指纹，发现外部修改时弹窗提示重新加载。
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(1000))
+                .await;
+            if weak
+                .update(cx, |this, cx| this.check_external_changes(cx))
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+
         // 接收后台更新检查结果；若开启“自动检查更新”，启动后自动检查一次。
         let Some(mut update_rx) = self.update_rx.take() else {
             return;
@@ -656,7 +847,7 @@ impl Workspace {
         let Some(doc) = self.documents.get(active_id).cloned() else {
             return;
         };
-        let slot = EditorSlot::new(&doc, window, cx);
+        let slot = EditorSlot::new(&doc, window, self.app_settings.word_wrap, cx);
         if let Some(cursor) = self.restored_cursors.remove(&active_id) {
             if cursor.line > 0 || cursor.column > 0 {
                 slot.state.update(cx, |state, cx| {
@@ -682,6 +873,9 @@ impl Workspace {
             || self.compare_dialog.is_some()
             || self.plugin_settings_dialog.is_some()
             || self.pending_tab_close.is_some()
+            || self.show_settings
+            || self.pending_plugin_auth.is_some()
+            || self.pending_external_change.is_some()
             || self.palette.visible
     }
 
@@ -803,6 +997,7 @@ impl Workspace {
         let result = self.documents.get_mut(id).map(|doc| doc.save());
         match result {
             Some(Ok(())) => {
+                self.external_ignored.remove(&id);
                 self.status = StatusMessage::success("已保存");
                 self.schedule_autosave(cx);
             }
@@ -826,6 +1021,7 @@ impl Workspace {
             .map(|doc| doc.save_as(path.clone()));
         match result {
             Some(Ok(())) => {
+                self.external_ignored.remove(&id);
                 self.status = StatusMessage::success(format!("已另存为 {}", path.display()));
                 let saved_path = self
                     .documents
@@ -918,6 +1114,14 @@ impl Workspace {
         self.documents.close(id);
         self.editors.remove(&id);
         self.markdown_split_states.remove(&id);
+        self.external_ignored.remove(&id);
+        if self
+            .pending_external_change
+            .as_ref()
+            .is_some_and(|pending| pending.doc_id == id)
+        {
+            self.pending_external_change = None;
+        }
         if self
             .pending_tab_close
             .as_ref()
@@ -1250,6 +1454,9 @@ impl Workspace {
     }
 
     fn apply_text_tool(&mut self, tool: &str, cx: &mut Context<Self>) {
+        if self.apply_selection_text_tool(tool, cx) {
+            return;
+        }
         let Some(doc) = self.documents.active() else {
             return;
         };
@@ -1400,6 +1607,18 @@ impl Workspace {
         self.toggle_find(window, cx);
     }
 
+    fn on_search_in_files(
+        &mut self,
+        _: &SearchInFilesAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_sidebar = true;
+        let input = self.search.query_input.clone();
+        self.focus_input(&input, window, cx);
+        cx.notify();
+    }
+
     fn on_toggle_palette(
         &mut self,
         _: &TogglePaletteAction,
@@ -1544,6 +1763,28 @@ impl Workspace {
         self.open_recent_file(PathBuf::from(&action.path), cx);
     }
 
+    fn on_search_in_folder(
+        &mut self,
+        action: &SearchInFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = PathBuf::from(&action.path);
+        self.set_search_root(path, cx);
+        let input = self.search.query_input.clone();
+        self.focus_input(&input, window, cx);
+        cx.notify();
+    }
+
+    fn on_reveal_path(
+        &mut self,
+        action: &RevealPath,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_path_in_file_manager(Path::new(&action.path), cx);
+    }
+
     fn on_quit(&mut self, _: &QuitAction, _window: &mut Window, cx: &mut Context<Self>) {
         cx.quit();
     }
@@ -1684,6 +1925,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_save_file_as))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_toggle_find))
+            .on_action(cx.listener(Self::on_search_in_files))
             .on_action(cx.listener(Self::on_toggle_palette))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_markdown))
@@ -1696,6 +1938,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_show_about))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_open_recent_file))
+            .on_action(cx.listener(Self::on_search_in_folder))
+            .on_action(cx.listener(Self::on_reveal_path))
             .on_action(cx.listener(Self::on_quit))
             .child(self.render_title_bar(cx))
             .child(
@@ -1876,5 +2120,29 @@ mod tests {
 
         std::fs::write(recent_files_path(dir.path()), b"{broken").unwrap();
         assert!(load_recent_files(dir.path()).is_empty());
+    }
+    #[test]
+    fn persists_folder_authorization_and_app_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = FolderSession {
+            root: Some(PathBuf::from("/tmp/project")),
+            expanded: vec![PathBuf::from("/tmp/project/src")],
+        };
+        save_folder_session(dir.path(), &session).unwrap();
+        let restored = load_folder_session(dir.path()).unwrap();
+        assert_eq!(restored.root, session.root);
+        assert_eq!(restored.expanded, session.expanded);
+        assert!(load_folder_session(&dir.path().join("missing")).is_err());
+
+        let mut authorized = HashSet::new();
+        authorized.insert("ai-transform".to_string());
+        save_authorized_plugins(dir.path(), &authorized).unwrap();
+        assert_eq!(load_authorized_plugins(dir.path()), authorized);
+
+        let settings = AppSettings { word_wrap: true };
+        save_app_settings(dir.path(), &settings).unwrap();
+        assert!(load_app_settings(dir.path()).word_wrap);
+        std::fs::write(dir.path().join(APP_SETTINGS_FILE), b"{broken").unwrap();
+        assert!(!load_app_settings(dir.path()).word_wrap);
     }
 }

@@ -17,15 +17,21 @@ notepadx/
 
 - `npx-core/src/language.rs`：`SyntaxId`、语言选项表与扩展名/内容识别、`MarkdownViewMode`。
 - `npx-core/src/document.rs`：文档模型、多标签仓库与保存/编码切换；重新导出语言类型，保持原有导入路径兼容。
-- `npx-core/src/workbench.rs`、`html_format.rs`：文本工具、结构化格式化和容错 HTML 格式化。
+- `npx-core/src/workbench.rs`、`html_format.rs`：文本工具、结构化格式化、进制转换、哈希与容错 HTML 格式化。
+- `npx-core/src/search.rs`：目录内流式搜索（glob 过滤、隐藏文件、二进制/超大跳过、取消与结果定位）。
 - `npx-ui/src/workspace.rs`：`Workspace` 状态定义、初始化、标签/文件/编辑事件与顶层 `Render` 编排。
-- `npx-ui/src/workspace/render.rs`：标题栏、菜单工具栏、侧栏、查找栏、编辑器区、Markdown 预览、Diff 与状态栏渲染。
-- `npx-ui/src/workspace/overlays.rs`：对比选择、插件设置、Prompt/Pick、Inline Diff、命令面板与关闭确认等浮层。
+- `npx-ui/src/workspace/features.rs`：目录搜索调度、文件夹工作区、外部文件监控、设置授权、书签/折叠与选区文本工具逻辑。
+- `npx-ui/src/workspace/render.rs`：标题栏、菜单工具栏、侧栏（文件夹树/搜索/书签/大纲）、查找栏、编辑器区、Markdown 预览、Diff 与状态栏渲染。
+- `npx-ui/src/workspace/overlays.rs`：对比选择、插件设置、全局设置、插件授权、外部修改提示、Prompt/Pick、Inline Diff、命令面板与关闭确认等浮层。
+- `npx-ui/src/workspace/settings.rs`：全局设置弹窗渲染。
 - `npx-ui/src/workspace/about.rs`：关于弹窗（应用图标、仓库入口、更新状态）。
 - `npx-ui/src/workspace/commands.rs`：命令执行、插件桥接请求处理、插件设置与 Inline Diff 写回。
-- `npx-ui/src/workspace/helpers.rs`：编辑器右键菜单、命令展示文本、最近文件与设置读写辅助。
+- `npx-ui/src/workspace/helpers.rs`：编辑器右键菜单、命令展示文本、最近文件/文件夹会话/插件授权读写辅助。
+- `npx-ui/src/folder.rs`：只读文件夹工作区状态与持久化结构。
+- `npx-ui/src/search_panel.rs`：在文件中搜索面板输入与结果状态。
+- `npx-ui/src/diff_view.rs`：并排 Diff 渲染、差异跳转与当前差异行高亮。
 - `npx-ui/src/updater.rs`：GitHub Release 更新检查、版本比较与 `updater.json` 持久化。
-- `npx-ui/src/editor_view.rs`、`bridge.rs`：编辑器状态绑定/选区同词高亮与插件主线程桥接（含 `FailingHostBridge` 兜底实现）。
+- `npx-ui/src/editor_view.rs`、`bridge.rs`：编辑器状态绑定/选区同词高亮/书签装饰与插件主线程桥接（含 `FailingHostBridge` 兜底实现）。
 
 ## 依赖方向
 
