@@ -111,25 +111,31 @@ pub struct MenuSpec {
     pub entries: Vec<MenuEntry>,
 }
 
-/// 可手动选择的语言列表；顺序同时用于菜单分组与右键“文件类型”子菜单。
-pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
-    ("syntax.plaintext", "Plain Text"),
-    ("syntax.json", "JSON"),
-    ("syntax.yaml", "YAML"),
-    ("syntax.toml", "TOML"),
-    ("syntax.xml", "XML"),
-    ("syntax.csv", "CSV"),
-    ("syntax.markdown", "Markdown"),
-    ("syntax.rust", "Rust"),
-    ("syntax.javascript", "JavaScript"),
-    ("syntax.typescript", "TypeScript"),
-    ("syntax.python", "Python"),
-    ("syntax.shell", "Shell"),
-    ("syntax.html", "HTML"),
-    ("syntax.css", "CSS"),
-    ("syntax.sql", "SQL"),
-    ("syntax.ini", "INI"),
-];
+/// 按显示名字母序分组语言选项：首字符（不区分大小写）作为二级菜单标题。
+///
+/// 返回的组和组内条目均已按字母序稳定排序，供“语言”菜单与编辑器右键菜单复用。
+pub fn language_menu_groups() -> Vec<(char, Vec<(&'static str, &'static str)>)> {
+    let mut options: Vec<(&'static str, &'static str)> = npx_core::LANGUAGE_OPTIONS.to_vec();
+    options.sort_by(|a, b| {
+        a.1.to_ascii_lowercase()
+            .cmp(&b.1.to_ascii_lowercase())
+            .then_with(|| a.1.cmp(b.1))
+    });
+    let mut groups: Vec<(char, Vec<(&'static str, &'static str)>)> = Vec::new();
+    for option in options {
+        let initial = option
+            .1
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or('#');
+        match groups.last_mut() {
+            Some((letter, items)) if *letter == initial => items.push(option),
+            _ => groups.push((initial, vec![option])),
+        }
+    }
+    groups
+}
 
 /// 最近文件在菜单中的显示文本：保留路径尾部（含文件名），过长时从左侧截断。
 fn recent_file_label(path: &Path) -> String {
@@ -296,12 +302,12 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                     item("自动检测", MenuAction::RunCommand("syntax.auto".into())),
                     MenuEntry::Separator,
                 ];
-                for (idx, (id, label)) in LANGUAGE_OPTIONS.iter().enumerate() {
-                    // 与旧菜单保持一致：常用数据格式 / 标记与脚本 / 标记与查询语言分三组。
-                    if idx == 6 || idx == 12 {
-                        entries.push(MenuEntry::Separator);
-                    }
-                    entries.push(item(*label, MenuAction::RunCommand((*id).into())));
+                for (initial, languages) in language_menu_groups() {
+                    let children = languages
+                        .into_iter()
+                        .map(|(id, label)| item(label, MenuAction::RunCommand(id.into())))
+                        .collect();
+                    entries.push(submenu(initial.to_string(), children));
                 }
                 entries
             },
@@ -486,6 +492,38 @@ mod tests {
             MenuEntry::Item { label, action } if label.contains("暂无") && *action == MenuAction::Noop
         )));
     }
+    #[test]
+    fn language_menu_groups_alphabetically_by_initial() {
+        let groups = language_menu_groups();
+        assert!(groups.len() >= 15);
+        let total: usize = groups.iter().map(|(_, items)| items.len()).sum();
+        assert_eq!(total, npx_core::LANGUAGE_OPTIONS.len());
+        // 首字母组严格递增且不重复。
+        let initials: Vec<char> = groups.iter().map(|(initial, _)| *initial).collect();
+        let mut sorted = initials.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(initials, sorted);
+
+        let c_group = groups.iter().find(|(initial, _)| *initial == 'C').unwrap();
+        let labels: Vec<&str> = c_group.1.iter().map(|(_, label)| *label).collect();
+        assert_eq!(labels, vec!["C", "C#", "C++", "CMake", "CSS", "CSV"]);
+        assert!(c_group.1.iter().all(|(id, _)| id.starts_with("syntax.")));
+
+        let specs = menu_specs(&[], &[]);
+        let language = specs.iter().find(|spec| spec.label == "语言").unwrap();
+        let submenu_labels: Vec<&str> = language
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Submenu { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(submenu_labels.first(), Some(&"A"));
+        assert!(submenu_labels.contains(&"C"));
+    }
+
     #[test]
     fn view_menu_exposes_markdown_modes() {
         let specs = menu_specs(&[], &[]);

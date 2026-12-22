@@ -1,5 +1,11 @@
 # 更新记录
 
+## 未发布
+
+- 语言支持扩展到 39 种，新增 C/C++/C#/Go/Java/Kotlin/Lua/PHP/Ruby/Swift/Scala/Zig/Astro/Svelte/Elixir/EJS/ERB/CMake/Makefile/Diff/GraphQL/Protocol Buffers/TSX 等语法高亮与扩展名识别
+- “语言”菜单与编辑器右键“文件类型”子菜单改为按显示名字母序排序，并按首字母分入二级菜单；命令面板同步注册全部语言
+- Markdown 源码/预览/分栏三模式与分栏宽度改为每个标签页独立保存，切换标签互不影响，模式随会话持久化
+
 ## 0.1.6
 
 - 新增 NotepadX 应用图标（AI 设计的文档 + N + 代码符号图标，已裁剪去除背景并居中适配为透明方形），用于标题栏 Logo、Linux 桌面图标、macOS AppIcon、Windows exe 资源图标

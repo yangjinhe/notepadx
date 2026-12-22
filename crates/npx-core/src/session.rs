@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{
     disk_fingerprint, write_atomic, DiskFingerprint, Document, DocumentId, DocumentStore,
-    LineEnding, SyntaxId,
+    LineEnding, MarkdownViewMode, SyntaxId,
 };
 use crate::encoding::{encoding_by_name, encoding_label};
 use crate::error::{CoreError, Result};
@@ -39,6 +39,9 @@ pub struct SessionTabState {
     /// 旧会话没有该字段时默认启用自动检测。
     #[serde(default = "default_auto_syntax")]
     pub auto_syntax: bool,
+    /// 每个标签页独立的 Markdown 视图模式；旧会话默认源码模式。
+    #[serde(default)]
+    pub markdown_view_mode: MarkdownViewMode,
     pub dirty: bool,
     pub revision: u64,
     pub cursor: CursorState,
@@ -122,6 +125,7 @@ impl SessionStore {
                 line_ending: doc.line_ending(),
                 syntax: doc.syntax().clone(),
                 auto_syntax: doc.is_auto_syntax(),
+                markdown_view_mode: doc.markdown_view_mode(),
                 dirty: doc.is_dirty(),
                 revision: doc.revision(),
                 cursor: cursors.get(&doc.id()).copied().unwrap_or_default(),
@@ -200,6 +204,7 @@ impl SessionStore {
                 tab.line_ending,
                 tab.syntax,
                 tab.auto_syntax,
+                tab.markdown_view_mode,
                 tab.dirty,
                 tab.revision,
                 tab.disk_fingerprint,
@@ -289,6 +294,14 @@ mod tests {
         fs::write(&file_path, "初始内容\n").unwrap();
         let file_id = store.open(&file_path).unwrap();
         store.get_mut(file_id).unwrap().set_content("修改后内容\n");
+        store
+            .get_mut(untitled_id)
+            .unwrap()
+            .set_markdown_view_mode(MarkdownViewMode::Preview);
+        store
+            .get_mut(file_id)
+            .unwrap()
+            .set_markdown_view_mode(MarkdownViewMode::Split);
 
         let mut cursors = HashMap::new();
         cursors.insert(
@@ -315,6 +328,10 @@ mod tests {
         assert_eq!(restored_untitled.content(), "未保存草稿\n第二行");
         assert_eq!(restored_untitled.title(), "Untitled-1");
         assert!(restored_untitled.is_dirty());
+        assert_eq!(
+            restored_untitled.markdown_view_mode(),
+            MarkdownViewMode::Preview
+        );
 
         let restored_file = restored
             .documents
@@ -326,6 +343,7 @@ mod tests {
         let canonical_file = std::fs::canonicalize(&file_path).unwrap();
         assert_eq!(restored_file.path(), Some(canonical_file.as_path()));
         assert!(restored_file.is_dirty());
+        assert_eq!(restored_file.markdown_view_mode(), MarkdownViewMode::Split);
     }
 
     #[test]

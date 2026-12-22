@@ -105,32 +105,6 @@ impl CommandRegistry {
             ),
             ("plugins.reload", "重载插件", "Plugins", None),
             ("syntax.auto", "文件类型: 自动检测", "Language", None),
-            ("syntax.plaintext", "文件类型: Plain Text", "Language", None),
-            ("syntax.json", "文件类型: JSON", "Language", None),
-            ("syntax.yaml", "文件类型: YAML", "Language", None),
-            ("syntax.toml", "文件类型: TOML", "Language", None),
-            ("syntax.xml", "文件类型: XML", "Language", None),
-            ("syntax.csv", "文件类型: CSV", "Language", None),
-            ("syntax.markdown", "文件类型: Markdown", "Language", None),
-            ("syntax.rust", "文件类型: Rust", "Language", None),
-            (
-                "syntax.javascript",
-                "文件类型: JavaScript",
-                "Language",
-                None,
-            ),
-            (
-                "syntax.typescript",
-                "文件类型: TypeScript",
-                "Language",
-                None,
-            ),
-            ("syntax.python", "文件类型: Python", "Language", None),
-            ("syntax.shell", "文件类型: Shell", "Language", None),
-            ("syntax.html", "文件类型: HTML", "Language", None),
-            ("syntax.css", "文件类型: CSS", "Language", None),
-            ("syntax.sql", "文件类型: SQL", "Language", None),
-            ("syntax.ini", "文件类型: INI", "Language", None),
         ];
         for (id, title, category, shortcut) in builtins {
             self.register(CommandDescriptor {
@@ -138,6 +112,16 @@ impl CommandRegistry {
                 title: title.to_string(),
                 category: Some(category.to_string()),
                 shortcut: shortcut.map(str::to_string),
+                source: CommandSource::Builtin,
+            });
+        }
+        // 所有可手动选择的语言共享同一份列表，命令面板与语言菜单保持一致。
+        for (id, label) in crate::document::LANGUAGE_OPTIONS {
+            self.register(CommandDescriptor {
+                id: (*id).to_string(),
+                title: format!("文件类型: {label}"),
+                category: Some("Language".to_string()),
+                shortcut: None,
                 source: CommandSource::Builtin,
             });
         }
@@ -213,5 +197,9 @@ mod tests {
             .unwrap()
             .title
             .contains("覆盖"));
+        for (id, label) in crate::document::LANGUAGE_OPTIONS {
+            let command = registry.find(id).expect("语言命令应已注册");
+            assert_eq!(command.title, format!("文件类型: {label}"));
+        }
     }
 }

@@ -13,7 +13,9 @@ pub use diff::{
     diff_documents, diff_texts, DiffResult, DiffRow, DiffStats, InlineSegment, LineChange,
     SegmentKind,
 };
-pub use document::{Document, DocumentId, DocumentStore, LineEnding, SyntaxId};
+pub use document::{
+    Document, DocumentId, DocumentStore, LineEnding, MarkdownViewMode, SyntaxId, LANGUAGE_OPTIONS,
+};
 pub use encoding::{
     decode_bytes, detect_encoding, encode_text, encoding_by_name, encoding_label,
     has_bom_for_encoding, DetectedEncoding,

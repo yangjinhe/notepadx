@@ -29,7 +29,8 @@ use gpui_kit::{
 use npx_core::document::write_atomic;
 use npx_core::{
     diff_texts, encoding_by_name, format_json, sort_lines, CommandRegistry, CommandSource,
-    CursorState, DocumentId, DocumentStore, LineEnding, SessionStore, SortOptions, SyntaxId,
+    CursorState, DocumentId, DocumentStore, LineEnding, MarkdownViewMode, SessionStore,
+    SortOptions, SyntaxId,
 };
 use npx_plugin_api::{
     DiffOptions, DiffScope, HostBridge, HostError, NewTabOptions, PickOptions, PluginRuntime as _,
@@ -86,29 +87,6 @@ pub struct RunCommand {
 #[action(namespace = notepadx, no_json)]
 pub struct OpenRecentFile {
     pub path: String,
-}
-
-/// Markdown 文档视图模式：源码 / 只读预览 / 可拖动分栏。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum MarkdownViewMode {
-    /// 仅显示源码编辑器。
-    #[default]
-    Source,
-    /// 仅显示渲染后的只读预览。
-    Preview,
-    /// 左侧源码编辑器 + 右侧预览，可拖动分隔条调整宽度。
-    Split,
-}
-
-impl MarkdownViewMode {
-    /// 快捷键切换顺序：源码 → 分栏 → 预览 → 源码。
-    fn next(self) -> Self {
-        match self {
-            Self::Source => Self::Split,
-            Self::Split => Self::Preview,
-            Self::Preview => Self::Source,
-        }
-    }
 }
 
 /// 最近打开文件列表最大保留数量。
@@ -209,10 +187,8 @@ pub struct Workspace {
     pending_pick: Option<PendingPick>,
     pending_diff: Option<PendingDiffProposal>,
     show_sidebar: bool,
-    /// 当前工作区的 Markdown 视图模式（非 Markdown 文档始终按源码渲染）。
-    markdown_view_mode: MarkdownViewMode,
-    /// 分栏模式下的左右面板状态，切换模式后保留上次拖动比例。
-    markdown_split_state: Entity<ResizableState>,
+    /// 按标签页保存的分栏面板状态，使每个 Markdown 标签拥有独立的拖动比例。
+    markdown_split_states: HashMap<DocumentId, Entity<ResizableState>>,
     show_about: bool,
     side_by_side_diff: Option<SideBySideDiffView>,
     status: StatusMessage,
@@ -441,7 +417,12 @@ impl Workspace {
         );
 
         let recent_files = load_recent_files(&boot.data_dir);
-        let markdown_split_state = cx.new(|_| ResizableState::default());
+        // 恢复的标签若此前处于分栏模式，为其准备独立的面板状态。
+        let markdown_split_states: HashMap<DocumentId, Entity<ResizableState>> = documents
+            .iter()
+            .filter(|doc| doc.markdown_view_mode() == MarkdownViewMode::Split)
+            .map(|doc| (doc.id(), cx.new(|_| ResizableState::default())))
+            .collect();
         let mut workspace = Self {
             documents,
             editors: HashMap::new(),
@@ -456,8 +437,7 @@ impl Workspace {
             pending_pick: None,
             pending_diff: None,
             show_sidebar: false,
-            markdown_view_mode: MarkdownViewMode::Source,
-            markdown_split_state,
+            markdown_split_states,
             show_about: false,
             side_by_side_diff,
             status,
@@ -666,6 +646,7 @@ impl Workspace {
         for id in ids {
             let Some(doc) = self.documents.get(id).cloned() else {
                 self.editors.remove(&id);
+                self.markdown_split_states.remove(&id);
                 continue;
             };
             if let Some(slot) = self.editors.get_mut(&id) {
@@ -881,6 +862,7 @@ impl Workspace {
     fn force_close_tab(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.documents.close(id);
         self.editors.remove(&id);
+        self.markdown_split_states.remove(&id);
         if self
             .pending_tab_close
             .as_ref()
@@ -1037,16 +1019,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 快捷键循环切换 Markdown 视图模式（源码 → 分栏 → 预览 → 源码）。
+    /// 快捷键循环切换当前标签页的 Markdown 视图模式（源码 → 分栏 → 预览 → 源码）。
     fn toggle_markdown_preview(&mut self, cx: &mut Context<Self>) {
-        self.set_markdown_view_mode(self.markdown_view_mode.next(), cx);
-    }
-
-    /// 设置 Markdown 视图模式；非 Markdown 文档给出提示且不改变状态。
-    fn set_markdown_view_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
-        let is_markdown = self
+        let current = self
             .documents
             .active()
+            .map(|doc| doc.markdown_view_mode())
+            .unwrap_or_default();
+        self.set_markdown_view_mode(current.next(), cx);
+    }
+
+    /// 设置当前活动标签页的 Markdown 视图模式；不影响其他标签页。
+    fn set_markdown_view_mode(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
+        let Some(doc_id) = self.documents.active_id() else {
+            return;
+        };
+        let is_markdown = self
+            .documents
+            .get(doc_id)
             .map(|d| matches!(d.syntax(), SyntaxId::Markdown))
             .unwrap_or(false);
         if !is_markdown {
@@ -1054,7 +1044,15 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.markdown_view_mode = mode;
+        if let Some(doc) = self.documents.get_mut(doc_id) {
+            doc.set_markdown_view_mode(mode);
+        }
+        if mode == MarkdownViewMode::Split {
+            self.markdown_split_states
+                .entry(doc_id)
+                .or_insert_with(|| cx.new(|_| ResizableState::default()));
+        }
+        self.schedule_autosave(cx);
         cx.notify();
     }
 
@@ -1090,7 +1088,6 @@ impl Workspace {
                 a.content(),
                 b.content(),
             ));
-            self.markdown_view_mode = MarkdownViewMode::Source;
             self.status = StatusMessage::info(format!("正在对比: {} ↔ {}", a.title(), b.title()));
             cx.notify();
         } else {
@@ -1910,7 +1907,6 @@ impl Workspace {
                         &left,
                         &right,
                     ));
-                    self.markdown_view_mode = MarkdownViewMode::Source;
                     let _ = reply.send(Ok(()));
                 }
                 BridgeRequest::Prompt { options, reply } => {
@@ -2176,6 +2172,11 @@ impl Workspace {
             .active()
             .map(|doc| matches!(doc.syntax(), SyntaxId::Markdown))
             .unwrap_or(false);
+        let active_markdown_mode = self
+            .documents
+            .active()
+            .map(|doc| doc.markdown_view_mode())
+            .unwrap_or_default();
         let menu_buttons: Vec<AnyElement> = specs
             .into_iter()
             .map(|spec| {
@@ -2258,14 +2259,14 @@ impl Workspace {
             .when(active_is_markdown, |this| {
                 this.child(
                     icon_btn("tb-md-source", IconName::Code, "Markdown: 源码模式")
-                        .selected(self.markdown_view_mode == MarkdownViewMode::Source)
+                        .selected(active_markdown_mode == MarkdownViewMode::Source)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.set_markdown_view_mode(MarkdownViewMode::Source, cx)
                         })),
                 )
                 .child(
                     icon_btn("tb-md-preview", IconName::Eye, "Markdown: 预览模式")
-                        .selected(self.markdown_view_mode == MarkdownViewMode::Preview)
+                        .selected(active_markdown_mode == MarkdownViewMode::Preview)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.set_markdown_view_mode(MarkdownViewMode::Preview, cx)
                         })),
@@ -2276,7 +2277,7 @@ impl Workspace {
                         IconName::Columns2,
                         "Markdown: 分栏模式（可拖动分隔条）",
                     )
-                    .selected(self.markdown_view_mode == MarkdownViewMode::Split)
+                    .selected(active_markdown_mode == MarkdownViewMode::Split)
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_markdown_view_mode(MarkdownViewMode::Split, cx)
                     })),
@@ -2530,9 +2531,9 @@ impl Workspace {
         let Some(doc) = self.documents.get(doc_id) else {
             return div().size_full().child("没有打开的文档").into_any_element();
         };
-        // 非 Markdown 文档始终只渲染源码编辑器，忽略工作区的 Markdown 视图模式。
+        // 非 Markdown 文档始终只渲染源码编辑器；Markdown 模式来自当前标签自身。
         let mode = if matches!(doc.syntax(), SyntaxId::Markdown) {
-            self.markdown_view_mode
+            doc.markdown_view_mode()
         } else {
             MarkdownViewMode::Source
         };
@@ -2595,36 +2596,49 @@ impl Workspace {
                 )
                 .into_any_element(),
             MarkdownViewMode::Split => {
-                outer
-                    .child(
-                        div().flex_1().h_full().min_w(px(0.)).min_h(px(0.)).child(
-                            // 使用 gpui-component 的可拖动分隔条；两侧面板记录上次拖动后的比例。
-                            h_resizable("markdown-split")
-                                .with_state(&self.markdown_split_state)
-                                .child(
-                                    resizable_panel()
-                                        .size(px(550.))
-                                        .size_range(px(240.)..px(4000.))
-                                        .child(
-                                            div()
-                                                .size_full()
-                                                .min_w(px(0.))
-                                                .min_h(px(0.))
-                                                .overflow_hidden()
-                                                .child(editor_pane),
-                                        ),
-                                )
-                                .child(
-                                    resizable_panel()
-                                        .size(px(450.))
-                                        .size_range(px(200.)..px(4000.))
-                                        .child(self.render_markdown_preview_pane(
-                                            doc_id, &content, true, cx,
-                                        )),
-                                ),
-                        ),
-                    )
-                    .into_any_element()
+                let split_state = self.markdown_split_states.get(&doc_id);
+                match split_state {
+                    Some(split_state) => outer
+                        .child(
+                            div().flex_1().h_full().min_w(px(0.)).min_h(px(0.)).child(
+                                // 使用 gpui-component 的可拖动分隔条；每个标签页各自记录拖动比例。
+                                h_resizable("markdown-split")
+                                    .with_state(split_state)
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(550.))
+                                            .size_range(px(240.)..px(4000.))
+                                            .child(
+                                                div()
+                                                    .size_full()
+                                                    .min_w(px(0.))
+                                                    .min_h(px(0.))
+                                                    .overflow_hidden()
+                                                    .child(editor_pane),
+                                            ),
+                                    )
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(450.))
+                                            .size_range(px(200.)..px(4000.))
+                                            .child(self.render_markdown_preview_pane(
+                                                doc_id, &content, true, cx,
+                                            )),
+                                    ),
+                            ),
+                        )
+                        .into_any_element(),
+                    None => outer
+                        .child(
+                            div()
+                                .flex_1()
+                                .h_full()
+                                .min_w(px(0.))
+                                .min_h(px(0.))
+                                .child(editor_pane),
+                        )
+                        .into_any_element(),
+                }
             }
         }
     }
@@ -3653,11 +3667,12 @@ fn build_editor_context_menu(
 
     let mut language_menu = NativeMenu::new().menu("自动检测", context_menu_command("syntax.auto"));
     language_menu = language_menu.separator();
-    for (idx, (id, label)) in menus::LANGUAGE_OPTIONS.iter().enumerate() {
-        if idx == 6 || idx == 12 {
-            language_menu = language_menu.separator();
+    for (initial, languages) in menus::language_menu_groups() {
+        let mut group_menu = NativeMenu::new();
+        for (id, label) in languages {
+            group_menu = group_menu.menu(label, context_menu_command(id));
         }
-        language_menu = language_menu.menu(*label, context_menu_command(id));
+        language_menu = language_menu.submenu(initial.to_string(), group_menu);
     }
 
     menu.menu_with_disabled("撤销", !editable, Box::new(Undo))
@@ -3729,25 +3744,7 @@ fn display_shortcut(raw: &str) -> String {
 
 /// 解析插件新建标签页传入的语法名。
 fn syntax_from_label(label: &str) -> SyntaxId {
-    match label.trim().to_ascii_lowercase().as_str() {
-        "json" => SyntaxId::Json,
-        "yaml" | "yml" => SyntaxId::Yaml,
-        "toml" => SyntaxId::Toml,
-        "xml" => SyntaxId::Xml,
-        "csv" => SyntaxId::Csv,
-        "markdown" | "md" => SyntaxId::Markdown,
-        "rust" => SyntaxId::Rust,
-        "javascript" | "js" => SyntaxId::JavaScript,
-        "typescript" | "ts" => SyntaxId::TypeScript,
-        "python" | "py" => SyntaxId::Python,
-        "shell" | "bash" | "sh" => SyntaxId::Shell,
-        "html" => SyntaxId::Html,
-        "css" => SyntaxId::Css,
-        "sql" => SyntaxId::Sql,
-        "ini" => SyntaxId::Ini,
-        "plaintext" | "plain" | "text" | "txt" => SyntaxId::PlainText,
-        _ => SyntaxId::PlainText,
-    }
+    SyntaxId::from_label(label)
 }
 
 /// 最近打开记录文件路径。
@@ -3903,6 +3900,10 @@ mod tests {
         assert_eq!(syntax_from_label("Markdown"), SyntaxId::Markdown);
         assert_eq!(syntax_from_label("ts"), SyntaxId::TypeScript);
         assert_eq!(syntax_from_label("plaintext"), SyntaxId::PlainText);
+        assert_eq!(syntax_from_label("cpp"), SyntaxId::Cpp);
+        assert_eq!(syntax_from_label("csharp"), SyntaxId::CSharp);
+        assert_eq!(syntax_from_label("graphql"), SyntaxId::GraphQl);
+        assert_eq!(syntax_from_label("kotlin"), SyntaxId::Kotlin);
         assert_eq!(syntax_from_label("unknown"), SyntaxId::PlainText);
     }
 
