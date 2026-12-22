@@ -2204,6 +2204,14 @@ impl Workspace {
             .active()
             .map(|d| format!("{}{}", d.title(), if d.is_dirty() { " ●" } else { "" }))
             .unwrap_or_else(|| "NotepadX".into());
+        let available_update = match &self.update_state {
+            UpdateState::Available(info) => Some((
+                info.version.clone(),
+                info.download_url.clone(),
+                info.release_url.clone(),
+            )),
+            _ => None,
+        };
         TitleBar::new().child(
             h_flex()
                 .w_full()
@@ -2238,6 +2246,27 @@ impl Workspace {
                                     .text_color(cx.theme().muted_foreground),
                             )
                         })
+                        .when_some(
+                            available_update,
+                            |this, (version, download_url, release_url)| {
+                                let target = if download_url.is_empty() {
+                                    release_url
+                                } else {
+                                    download_url
+                                };
+                                this.child(
+                                    Button::new("titlebar-update")
+                                        .ghost()
+                                        .compact()
+                                        .icon(IconName::Download)
+                                        .text_color(cx.theme().success)
+                                        .tooltip(format!("发现新版本 v{version}，点击下载"))
+                                        .on_click(cx.listener(move |_this, _, _window, cx| {
+                                            cx.open_url(&target);
+                                        })),
+                                )
+                            },
+                        )
                         .child(
                             Label::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                                 .text_xs()
