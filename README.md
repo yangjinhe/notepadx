@@ -8,7 +8,7 @@
 - 目标平台：Windows 10/11、macOS（Apple Silicon / Intel）、Linux（Wayland / X11）
 - 许可证：MIT
 
-> 对原实施计划的可行性评估与当前实现范围，见 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)；架构说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；插件开发见 [`docs/PLUGIN_DEV.md`](docs/PLUGIN_DEV.md)。
+> 对原实施计划的可行性评估与当前实现范围，见 [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md)；后续计划见 [`docs/ROADMAP.md`](docs/ROADMAP.md)；架构说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；插件开发见 [`docs/PLUGIN_DEV.md`](docs/PLUGIN_DEV.md)。
 
 ## 已实现能力（当前代码）
 
@@ -30,7 +30,7 @@
 | GPUI 工作区：标签栏、代码编辑器（自定义右键菜单、选中同内容高亮、XML/HTML/JSON 格式化）、侧栏与 Markdown 大纲、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff、Inline Diff Accept/Reject、关于弹窗与版本更新检查、状态栏 | ✅ |
 | 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、多文件） | ✅ |
 | GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |
-| 三端真机 IME 验证、列块编辑、单实例、原生菜单/托盘、安装包签名、AppImage/MSI、设置页与授权弹窗 | ⏳ 见路线图 |
+| 三端真机 IME 验证、列块编辑、单实例、原生菜单/托盘、安装包签名、AppImage/MSI、设置页与授权弹窗 | ⏳ 见 [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
 ## 快速开始
 
