@@ -1,6 +1,6 @@
 # NotepadX 路线图
 
-本文档记录 v0.1.8 之后的候选方向，重点整理从 NotepadNext、Notepad3、Notepad4、notepad-- 四个项目借鉴的值得落地的能力。
+本文档记录 v0.1.8 之后的候选方向：既包含从 NotepadNext、Notepad3、Notepad4、notepad-- 四个项目借鉴的值得落地的能力，也合并了原 `README.md` 路线图条目与 `docs/FEASIBILITY.md` 中尚未完成的计划项。
 
 - 优先级：**P0** 近期优先；**P1** 高性价比增强；**P2** 按需或远期；**暂缓** 已明确不做或刻意不照搬。
 - 状态：☐ 未开始 / ◐ 进行中 / ☑ 已完成。完成项请同步更新 `README.md` 与 `CHANGELOG.md`。
@@ -44,10 +44,10 @@
 - [ ] 与现有会话外部修改检测区分：前者面向已打开文件实时变化，后者面向崩溃恢复。
 - 借鉴来源：Notepad3 文件变更监控、notepad-- 自动刷新 / tailf、Notepad4 文件监控。
 
-### 5. 设置页与配置能力
+### 5. 设置页、授权与配置能力
 
-- [ ] 图形化设置页，收纳现有插件设置、更新检查开关与新增偏好。
-- [ ] 首次授权弹窗：插件权限可视化确认。
+- [ ] **全局设置页**：集中管理宿主偏好、更新检查开关、编辑器/外观选项，以及 AI 插件所需的 `baseUrl` / `apiKey` / `model` 等宿主设置（保留现有 `settings.json` 读写接口）。插件级设置弹窗已实现，不在此重复。
+- [ ] **首次授权弹窗**：插件首次使用受权限保护的能力（文件写入、HTTP 白名单等）时图形化确认，替代默认静默授权。
 - [ ] 快捷键管理：查看、修改、取消冲突快捷键（替换现有硬编码快捷键表）。
 - [ ] 自定义语言：扩展名映射、关键字与样式覆盖。
 - [ ] `.editorconfig`：打开文件时自动应用缩进、编码、换行等规则。
@@ -63,7 +63,8 @@
 - [ ] 代码压缩与格式化扩展：JSON5 / CSS / JavaScript 的压缩与美化。
 - [ ] 复制为 RTF / HTML，便于粘贴到文档。
 - [ ] 可点击 URL 打开；选区路径支持“打开文件 / 打开所在目录”。
-- 借鉴来源：notepad-- MD5/SHA、Notepad4 进制转换与 CSS/JS/JSON5 压缩美化、NotepadNext/Notepad4 复制为 RTF、Notepad3/Notepad4 URL 高亮与路径处理。
+- [ ] **核心结构化转换命令**：将 `npx-core` `workbench` 的 YAML/TOML 解析与互转直接暴露为内置命令，补强内置 `json-yaml-tools` 纯 JS 常见子集转换器在复杂文档上的能力（原 `docs/FEASIBILITY.md` 遗留项）。
+- 借鉴来源：notepad-- MD5/SHA、Notepad4 进制转换与 CSS/JS/JSON5 压缩美化、NotepadNext/Notepad4 复制为 RTF、Notepad3/Notepad4 URL 高亮与路径处理；核心转换命令来自原可行性评估。
 
 ### 7. 宏录制与回放
 
@@ -98,12 +99,15 @@
 - [ ] 悬停 / 内联预览 `#RRGGBB`、`rgb()` 等颜色并点击取色。
 - 借鉴来源：Notepad3 TinyExpr++、Notepad4 颜色预览 CallTip。
 
-### 12. 迁移、翻译与分发
+### 12. 迁移、翻译、系统集成与分发
 
 - [ ] 导入 Notepad++ 配置 / 主题 / 快捷键的迁移入口。
 - [ ] 引入翻译框架，逐步补充多语言界面。
-- [ ] 分发渠道扩展：winget、Homebrew、Flatpak、AppImage、deb/PPA。
-- [ ] 系统集成：单实例、原生菜单 / 托盘、文件关联与右键菜单、安装包签名（延续原路线图）。
+- [ ] **单实例**：通过 IPC 唤醒已运行窗口，新开文件作为标签页合并到现有实例（原路线图项）。
+- [ ] **原生菜单 / 托盘**：各平台原生菜单栏，以及托盘图标 / 最小化到托盘（原路线图项）。
+- [ ] **系统文件关联与右键菜单**：注册/卸载文件关联、“用 NotepadX 打开”上下文菜单等安装集成（原路线图项）。
+- [ ] **安装包补齐**：Linux AppImage（deb/PPA 可选）、Windows MSI 安装包（当前仅 zip）、macOS 公证 / Windows 代码签名（需要证书与工具链）（原路线图与可行性评估遗留项）。
+- [ ] 分发渠道扩展：winget、Homebrew、Flatpak。
 - 借鉴来源：NotepadNext `NppImporter` 与 Crowdin、Notepad3 26 种翻译、Notepad4 多平台构建、notepad-- 安装包与文件关联。
 
 ### 13. 主题与语言样式自定义
