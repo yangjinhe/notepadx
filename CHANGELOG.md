@@ -1,6 +1,6 @@
 # 更新记录
 
-## 未发布
+## 0.1.7
 
 - 语言支持扩展到 39 种，新增 C/C++/C#/Go/Java/Kotlin/Lua/PHP/Ruby/Swift/Scala/Zig/Astro/Svelte/Elixir/EJS/ERB/CMake/Makefile/Diff/GraphQL/Protocol Buffers/TSX 等语法高亮与扩展名识别
 - “语言”菜单与编辑器右键“文件类型”子菜单改为按显示名字母序排序，并按首字母分入二级菜单；命令面板同步注册全部语言
