@@ -403,7 +403,6 @@ impl Workspace {
                 for doc in restored.documents {
                     documents.insert(doc);
                 }
-                documents.set_untitled_counter(restored.next_untitled);
                 if let Some(active) = restored.active {
                     documents.set_active(active);
                 }

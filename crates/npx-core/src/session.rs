@@ -58,6 +58,7 @@ fn default_auto_syntax() -> bool {
 struct SessionManifest {
     version: u32,
     active: Option<DocumentId>,
+    /// 保存时计算的下一个可用未命名编号；仅作兼容信息，恢复时仍按当前标签重新计算。
     next_untitled: u64,
     tabs: Vec<SessionTabState>,
 }
@@ -67,6 +68,7 @@ struct SessionManifest {
 pub struct RestoredSession {
     pub documents: Vec<Document>,
     pub active: Option<DocumentId>,
+    /// 按已恢复标签标题重新计算的下一个可用未命名编号。
     pub next_untitled: u64,
     pub cursors: HashMap<DocumentId, CursorState>,
     /// 磁盘文件在会话保存后被外部修改的标签。
@@ -136,7 +138,7 @@ impl SessionStore {
         let manifest = SessionManifest {
             version: SESSION_FORMAT_VERSION,
             active: store.active_id(),
-            next_untitled: store.untitled_counter(),
+            next_untitled: store.next_untitled_number(),
             tabs,
         };
         let bytes = serde_json::to_vec_pretty(&manifest)?;
@@ -215,10 +217,25 @@ impl SessionStore {
 
         let ids: HashSet<DocumentId> = documents.iter().map(Document::id).collect();
         let active = manifest.active.filter(|id| ids.contains(id));
+        // 根据已恢复的标签标题重新计算下一个可用编号，不信任旧清单中可能持续递增的计数器。
+        let mut used_numbers = HashSet::new();
+        for doc in &documents {
+            if let Some(seq) = doc
+                .title()
+                .strip_prefix("Untitled-")
+                .and_then(|rest| rest.parse::<u64>().ok())
+            {
+                used_numbers.insert(seq);
+            }
+        }
+        let mut next_untitled = 1u64;
+        while used_numbers.contains(&next_untitled) {
+            next_untitled = next_untitled.saturating_add(1);
+        }
         Ok(Some(RestoredSession {
             documents,
             active,
-            next_untitled: manifest.next_untitled,
+            next_untitled,
             cursors,
             external_changes,
         }))
@@ -257,12 +274,13 @@ impl SessionStore {
     }
 }
 
-/// 把恢复出的文档装入 `DocumentStore`，恢复激活标签与未命名计数器。
+/// 把恢复出的文档装入 `DocumentStore` 并恢复激活标签。
+///
+/// 未命名编号由 `DocumentStore` 根据已打开标签标题动态计算，无需恢复计数器。
 pub fn apply_restored_session(store: &mut DocumentStore, restored: RestoredSession) {
     for doc in restored.documents {
         store.insert(doc);
     }
-    store.set_untitled_counter(restored.next_untitled);
     if let Some(active) = restored.active {
         store.set_active(active);
     }
@@ -317,7 +335,7 @@ mod tests {
         let restored = session.load().unwrap().unwrap();
         assert_eq!(restored.documents.len(), 2);
         assert_eq!(restored.active, Some(file_id));
-        assert_eq!(restored.next_untitled, 1);
+        assert_eq!(restored.next_untitled, 2);
         assert_eq!(restored.cursors[&untitled_id].column, 3);
 
         let restored_untitled = restored
@@ -417,5 +435,25 @@ mod tests {
         assert!(doc.bom());
         assert_eq!(doc.line_ending(), LineEnding::CrLf);
         assert_eq!(doc.content(), "UTF-16 文本\n");
+    }
+    #[test]
+    fn restore_recomputes_next_untitled_from_open_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionStore::new(dir.path().join("session"));
+        let mut store = DocumentStore::new();
+        let first = store.new_untitled();
+        let second = store.new_untitled();
+        store.close(first);
+        assert_eq!(store.next_untitled_number(), 1);
+        session.save(&store, &HashMap::new()).unwrap();
+        let restored = session.load().unwrap().unwrap();
+        assert_eq!(restored.next_untitled, 1);
+        assert_eq!(restored.documents.len(), 1);
+        assert_eq!(restored.documents[0].id(), second);
+        assert_eq!(restored.documents[0].title(), "Untitled-2");
+        let mut restored_store = DocumentStore::new();
+        apply_restored_session(&mut restored_store, restored);
+        let next = restored_store.new_untitled();
+        assert_eq!(restored_store.get(next).unwrap().title(), "Untitled-1");
     }
 }

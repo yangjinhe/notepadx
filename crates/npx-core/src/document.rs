@@ -519,7 +519,6 @@ pub struct DocumentStore {
     documents: HashMap<DocumentId, Document>,
     order: Vec<DocumentId>,
     active: Option<DocumentId>,
-    untitled_counter: u64,
 }
 
 impl DocumentStore {
@@ -529,13 +528,34 @@ impl DocumentStore {
     }
 
     /// 新建未命名草稿并设为当前激活标签。
+    ///
+    /// 编号复用当前已打开标签中未占用的最小正整数，关闭后的编号可被重新使用。
     pub fn new_untitled(&mut self) -> DocumentId {
-        self.untitled_counter += 1;
-        let doc = Document::new_untitled(self.untitled_counter);
+        let seq = self.next_untitled_number();
+        let doc = Document::new_untitled(seq);
         let id = doc.id();
         self.insert(doc);
         self.active = Some(id);
         id
+    }
+
+    /// 计算下一个可用的 `Untitled-N` 编号：避免与当前打开的任何标签标题冲突。
+    pub fn next_untitled_number(&self) -> u64 {
+        let mut used = std::collections::HashSet::new();
+        for doc in self.documents.values() {
+            if let Some(seq) = doc
+                .title()
+                .strip_prefix("Untitled-")
+                .and_then(|rest| rest.parse::<u64>().ok())
+            {
+                used.insert(seq);
+            }
+        }
+        let mut candidate = 1u64;
+        while used.contains(&candidate) {
+            candidate = candidate.saturating_add(1);
+        }
+        candidate
     }
 
     /// 插入已构造文档并激活。
@@ -650,16 +670,6 @@ impl DocumentStore {
         self.order.insert(insert_at, id);
         true
     }
-
-    /// 未命名草稿计数器当前值（用于会话恢复，避免重名）。
-    pub fn untitled_counter(&self) -> u64 {
-        self.untitled_counter
-    }
-
-    /// 恢复未命名草稿计数器。
-    pub fn set_untitled_counter(&mut self, value: u64) {
-        self.untitled_counter = value;
-    }
 }
 
 #[cfg(test)]
@@ -748,6 +758,37 @@ mod tests {
         assert!(store.move_document(c, 0));
         assert_eq!(store.order(), &[c, b, a]);
         assert!(!store.move_document(DocumentId::new(), 1));
+    }
+
+    #[test]
+    fn untitled_numbering_reuses_smallest_available_slot() {
+        let mut store = DocumentStore::new();
+        let first = store.new_untitled();
+        let second = store.new_untitled();
+        let third = store.new_untitled();
+        assert_eq!(store.get(first).unwrap().title(), "Untitled-1");
+        assert_eq!(store.get(second).unwrap().title(), "Untitled-2");
+        assert_eq!(store.get(third).unwrap().title(), "Untitled-3");
+
+        // 关闭中间标签后，新标签复用最小空缺编号 2。
+        store.close(second);
+        let reused = store.new_untitled();
+        assert_eq!(store.get(reused).unwrap().title(), "Untitled-2");
+
+        // 关闭剩余全部未命名标签后从 1 重新开始。
+        store.close(first);
+        store.close(third);
+        store.close(reused);
+        let fresh = store.new_untitled();
+        assert_eq!(store.get(fresh).unwrap().title(), "Untitled-1");
+
+        // 已打开文件即使标题类似 Untitled-N 也不占用编号。
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        fs::write(&path, "x").unwrap();
+        store.open(&path).unwrap();
+        let next = store.new_untitled();
+        assert_eq!(store.get(next).unwrap().title(), "Untitled-2");
     }
 
     #[test]
