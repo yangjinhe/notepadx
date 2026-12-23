@@ -17,6 +17,7 @@ path = "src/main.rs"
 gpui-kit.workspace = true
 npx-core = { path = "../npx-core" }
 npx-ui = { path = "../npx-ui" }
+tokio.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0"

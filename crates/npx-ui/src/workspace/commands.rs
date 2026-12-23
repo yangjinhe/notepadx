@@ -313,6 +313,16 @@ impl Workspace {
             "tools.yaml_to_json" => self.apply_text_tool("yaml_to_json", cx),
             "tools.json_to_toml" => self.apply_text_tool("json_to_toml", cx),
             "tools.toml_to_json" => self.apply_text_tool("toml_to_json", cx),
+            "tools.base64_encode" => self.apply_text_tool("base64_encode", cx),
+            "tools.base64_decode" => self.apply_text_tool("base64_decode", cx),
+            "tools.url_encode" => self.apply_text_tool("url_encode", cx),
+            "tools.url_decode" => self.apply_text_tool("url_decode", cx),
+            "tools.hex_encode" => self.apply_text_tool("hex_encode", cx),
+            "tools.hex_decode" => self.apply_text_tool("hex_decode", cx),
+            "tools.jwt_decode" => self.apply_text_tool("jwt_decode", cx),
+            "tools.uuid_generate" => self.apply_text_tool("uuid_generate", cx),
+            "tools.remove_empty_lines" => self.apply_text_tool("remove_empty_lines", cx),
+            "tools.trim_trailing" => self.apply_text_tool("trim_trailing", cx),
             "file.new" => {
                 if let Some(window) = window.as_deref_mut() {
                     self.new_tab(window, cx);

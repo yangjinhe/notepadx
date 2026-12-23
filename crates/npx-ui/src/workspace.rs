@@ -29,11 +29,13 @@ use gpui_kit::{
 };
 use npx_core::document::{disk_fingerprint, write_atomic, DiskFingerprint};
 use npx_core::{
-    convert_radix, diff_texts, encoding_by_name, format_html, format_json, format_xml, hash_text,
-    json_to_toml, json_to_yaml, parse_glob_list, search_files, sort_lines, toml_to_json,
-    validate_json, yaml_to_json, CommandRegistry, CommandSource, CursorState, DocumentId,
-    DocumentStore, FileSearchOptions, FileSearchReport, HashAlgorithm, LineEnding,
-    MarkdownViewMode, SessionStore, SortOptions, SyntaxId,
+    base64_decode, base64_encode, convert_radix, decode_jwt, diff_texts, encoding_by_name,
+    format_html, format_json, format_xml, generate_uuid_v4, hash_text, hex_decode, hex_encode,
+    json_to_toml, json_to_yaml, parse_glob_list, remove_empty_lines, search_files, sort_lines,
+    toml_to_json, trim_trailing_whitespace, url_decode, url_encode, validate_json, yaml_to_json,
+    CommandRegistry, CommandSource, CursorState, DocumentId, DocumentStore, FileSearchOptions,
+    FileSearchReport, HashAlgorithm, LineEnding, MarkdownViewMode, SessionStore, SortOptions,
+    SyntaxId,
 };
 use npx_plugin_api::{
     DiffScope, HostBridge, HostError, PluginRuntime as _, RuntimeConfig, Selection, ToastLevel,
@@ -41,6 +43,7 @@ use npx_plugin_api::{
 use npx_plugin_js::QuickJsPluginManager;
 use serde::Deserialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::Notify;
 use url::Url;
 
 use crate::app_settings::AppSettings;
@@ -143,6 +146,14 @@ struct SearchMessage {
     result: Result<FileSearchReport, String>,
 }
 
+/// 后台文件监控发现的一项外部修改。
+struct ExternalWatchChange {
+    doc_id: DocumentId,
+    title: String,
+    expected: Option<DiskFingerprint>,
+    current: Option<DiskFingerprint>,
+}
+
 /// 插件首次请求受权限能力时的确认弹窗状态。
 struct PluginAuthRequest {
     plugin_id: String,
@@ -206,8 +217,10 @@ pub struct BootConfig {
     pub initial_encoding: Option<String>,
     /// 命令行强制用于打开首个文件的换行符（lf/crlf/cr）。
     pub initial_eol: Option<String>,
-    /// 平台通过“打开方式/右键打开”传入的文件 URL 队列，由 Workspace 轮询消费。
+    /// 平台通过“打开方式/右键打开”传入的文件 URL 队列，由 Workspace 消费。
     pub open_urls: Arc<Mutex<Vec<String>>>,
+    /// 队列写入后的唤醒通知，替代固定周期轮询。
+    pub open_urls_notify: Arc<Notify>,
 }
 
 /// 标签拖拽排序的载荷。
@@ -278,8 +291,13 @@ pub struct Workspace {
 
     // 会话自动保存防抖
     autosave_epoch: u64,
-    // 外部“打开方式”传入的文件 URL 队列
+    // 外部“打开方式”传入的文件 URL 队列与唤醒通知
     external_open_urls: Arc<Mutex<Vec<String>>>,
+    external_open_notify: Arc<Notify>,
+    // 后台外部文件监控通道与任务占用标记
+    external_watch_tx: UnboundedSender<Vec<ExternalWatchChange>>,
+    external_watch_rx: Option<UnboundedReceiver<Vec<ExternalWatchChange>>>,
+    external_watch_busy: bool,
     // 插件分组设置（持久化到 data_dir/settings.json）
     settings: Arc<Mutex<PluginSettingsMap>>,
     // 最近打开文件列表（持久化到 data_dir/recent_files.json，最新在前）
@@ -329,16 +347,11 @@ impl Workspace {
         let (request_tx, bridge_rx) = tokio::sync::mpsc::unbounded_channel();
         let plugin_config = RuntimeConfig::default();
         let settings = Arc::new(Mutex::new(load_plugin_settings(&boot.data_dir)));
-        let bridge: Arc<dyn HostBridge> =
-            match UiHostBridge::new(request_tx.clone(), plugin_config.clone(), settings.clone()) {
-                Ok(bridge) => Arc::new(bridge),
-                Err(err) => {
-                    // 极端情况下 HTTP 客户端初始化失败也不阻塞编辑器启动：包装一个仅返回错误的桥。
-                    Arc::new(crate::bridge::FailingHostBridge::new(format!(
-                        "HTTP 客户端不可用: {err}"
-                    )))
-                }
-            };
+        let bridge: Arc<dyn HostBridge> = Arc::new(UiHostBridge::new(
+            request_tx.clone(),
+            plugin_config.clone(),
+            settings.clone(),
+        ));
         let plugins = Arc::new(QuickJsPluginManager::new(bridge, plugin_config));
         let mut status = StatusMessage::info("NotepadX 就绪");
 
@@ -585,6 +598,7 @@ impl Workspace {
             external_ignored.insert(id, current);
         }
         let (search_tx, search_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (external_watch_tx, external_watch_rx) = tokio::sync::mpsc::unbounded_channel();
         let updater_config = updater::load_updater_config(&boot.data_dir);
         let (update_tx, update_rx) = tokio::sync::mpsc::unbounded_channel();
         // 恢复的标签若此前处于分栏模式，为其准备独立的面板状态。
@@ -620,6 +634,10 @@ impl Workspace {
             pending_requests: VecDeque::new(),
             autosave_epoch: 0,
             external_open_urls: boot.open_urls,
+            external_open_notify: boot.open_urls_notify,
+            external_watch_tx,
+            external_watch_rx: Some(external_watch_rx),
+            external_watch_busy: false,
             settings,
             recent_files,
             update_tx,
@@ -706,33 +724,28 @@ impl Workspace {
         let Some(mut rx) = self.bridge_rx.take() else {
             return;
         };
-        cx.spawn(async move |weak, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
-            let mut batch = Vec::new();
-            while let Ok(req) = rx.try_recv() {
-                batch.push(req);
-            }
-            if batch.is_empty() {
-                continue;
-            }
-            let pushed = weak.update(cx, |this, cx| {
-                this.pending_requests.extend(batch);
-                cx.notify();
-            });
-            if pushed.is_err() {
-                break;
+        cx.spawn(async move |weak, cx| {
+            while let Some(first) = rx.recv().await {
+                let mut batch = Vec::new();
+                batch.push(first);
+                while let Ok(req) = rx.try_recv() {
+                    batch.push(req);
+                }
+                let pushed = weak.update(cx, |this, cx| {
+                    this.pending_requests.extend(batch);
+                    cx.notify();
+                });
+                if pushed.is_err() {
+                    break;
+                }
             }
         })
         .detach();
 
-        // 轮询平台“打开方式/右键打开”回调投递的文件 URL，并作为新标签页打开。
+        // 等待平台“打开方式/右键打开”回调的唤醒通知，并作为新标签页打开。
         let open_urls = self.external_open_urls.clone();
+        let open_urls_notify = self.external_open_notify.clone();
         cx.spawn(async move |weak, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
-                .await;
             let pending: Vec<String> = {
                 let mut guard = open_urls
                     .lock()
@@ -740,6 +753,7 @@ impl Workspace {
                 std::mem::take(&mut *guard)
             };
             if pending.is_empty() {
+                open_urls_notify.notified().await;
                 continue;
             }
             if weak
@@ -766,13 +780,30 @@ impl Workspace {
             .detach();
         }
 
-        // 每秒轮询已打开磁盘文件的指纹，发现外部修改时弹窗提示重新加载。
+        // 接收后台文件指纹扫描结果。
+        if let Some(mut watch_rx) = self.external_watch_rx.take() {
+            cx.spawn(async move |weak, cx| {
+                while let Some(changes) = watch_rx.recv().await {
+                    if weak
+                        .update(cx, |this, cx| {
+                            this.handle_external_watch_changes(changes, cx)
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        // 每秒触发一次后台指纹扫描（文件元数据读取不占用主线程）。
         cx.spawn(async move |weak, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(1000))
                 .await;
             if weak
-                .update(cx, |this, cx| this.check_external_changes(cx))
+                .update(cx, |this, cx| this.poll_external_changes(cx))
                 .is_err()
             {
                 break;
@@ -1315,6 +1346,12 @@ impl Workspace {
                 .entry(doc_id)
                 .or_insert_with(|| cx.new(|_| ResizableState::default()));
         }
+        // 从源码切到预览/分栏时补一次预览同步，源码模式下不提前解析。
+        if let Some(doc) = self.documents.get(doc_id).cloned() {
+            if let Some(slot) = self.editors.get_mut(&doc_id) {
+                slot.sync_preview(&doc, cx);
+            }
+        }
         self.schedule_autosave(cx);
         cx.notify();
     }
@@ -1489,8 +1526,6 @@ impl Workspace {
             "json_sort_keys" => ("按 key 排序并格式化 JSON", format_json(&input, true, true)),
             "xml_format" => ("格式化 XML", format_xml(&input)),
             "html_format" => ("格式化 HTML", format_html(&input)),
-            "sort_lines" => ("排序行", Ok(sort_lines(&input, &SortOptions::default()))),
-            "dedupe_lines" => ("行去重", Ok(npx_core::dedupe_lines(&input, true))),
             _ => ("处理文本", Ok(input.clone())),
         };
         match result {

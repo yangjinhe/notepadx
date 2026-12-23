@@ -69,7 +69,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/notepadx" "$STAGE/"
           cp README.md LICENSE "$STAGE/"
           cp assets/icons/app-icon.png "$STAGE/notepadx.png"
-          cp -r sdk plugins-builtin "$STAGE/"
+          cp -r sdk "$STAGE/"
           cat > "$STAGE/notepadx.desktop" <<'EOF'
           [Desktop Entry]
           Name=NotepadX
@@ -94,7 +94,7 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dist
           cp "target/${{ matrix.target }}/release/notepadx" "$APP/Contents/MacOS/notepadx"
           cp README.md LICENSE "$APP/Contents/Resources/"
-          cp -r sdk plugins-builtin "$APP/Contents/Resources/"
+          cp -r sdk "$APP/Contents/Resources/"
           # 由 1024 母版生成 AppIcon.icns，避免在仓库提交多份重复尺寸图片。
           ICONSET="build-stage/AppIcon.iconset"
           rm -rf "$ICONSET"
@@ -162,7 +162,7 @@ jobs:
           Copy-Item -Path "target\${{ matrix.target }}\release\notepadx.exe" -Destination $stage
           Copy-Item -Path "assets\icons\app-icon.ico" -Destination "$stage\notepadx.ico"
           Copy-Item -Path README.md, LICENSE -Destination $stage
-          Copy-Item -Path sdk, plugins-builtin -Destination $stage -Recurse
+          Copy-Item -Path sdk -Destination $stage -Recurse
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\notepadx-$version-windows-x86_64.zip" -Force
 
       - uses: actions/upload-artifact@v7

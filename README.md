@@ -23,10 +23,10 @@
 | 换行符探测、LF/CRLF/CR 切换、保存时按编码/EOL 写回 | ✅ |
 | Session 草稿自动持久化：500ms 防抖 + 原子 `rename` + 崩溃残余 `.tmp` 容错 + 外部修改检测 | ✅ |
 | 行列级 + 字符级 Diff，支持两个未命名标签页/任意文本文档 | ✅ |
-| 文本工作台：排序/去重/空行/行尾空白、正则查找替换、JSON/XML/HTML/YAML/TOML/CSV 格式化（含 JSON 压缩/排序/校验）、Base64/URL/Hex/JWT、MD5/SHA-1/SHA-256、进制转换、JSON/YAML/TOML 互转 | ✅ |
+| 文本工作台：排序/去重/空行/行尾空白、正则查找替换、JSON/XML/HTML/YAML/TOML 格式化（含 JSON 压缩/排序/校验）、Base64/URL/Hex/JWT、UUID v4、MD5/SHA-1/SHA-256、进制转换、JSON/YAML/TOML 互转 | ✅ |
 | 插件协议：`manifest.json`、声明式权限、HTTP 域名白名单（禁用重定向）、`HostBridge` | ✅ |
 | QuickJS 运行时：每插件独立运行时/上下文、32MB 内存上限、死循环超时中断、沙箱测试 | ✅ |
-| 插件热重载、内置 2 款插件（`ai-transform` / `text-utils`） | ✅ |
+| 插件热重载、内置 1 款插件（`ai-transform`） | ✅ |
 | GPUI 工作区：标签栏、代码编辑器（自定义右键菜单、选中同内容高亮、书签与折叠）、按需展示的侧栏（文档、只读文件夹工作区、在文件中搜索、书签、Markdown 大纲）、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff（差异跳转）、Inline Diff Accept/Reject、全局设置、插件首次授权、外部文件修改监控、关于弹窗与版本更新检查、状态栏 | ✅ |
 | 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、`--goto L[,C]`、`--find TEXT`、`--encoding NAME`、`--eol STYLE`、多文件） | ✅ |
 | GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |

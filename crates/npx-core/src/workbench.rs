@@ -336,30 +336,6 @@ pub fn format_xml(input: &str) -> Result<String> {
     String::from_utf8(bytes).map_err(|err| CoreError::Xml(err.to_string()))
 }
 
-/// 宽容解析 CSV 并按统一换行规范重新输出，可校验行列结构。
-pub fn format_csv(input: &str, delimiter: u8) -> Result<String> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(false)
-        .flexible(true)
-        .delimiter(delimiter)
-        .from_reader(input.as_bytes());
-    let mut writer = csv::WriterBuilder::new()
-        .has_headers(false)
-        .delimiter(delimiter)
-        .terminator(csv::Terminator::Any(b'\n'))
-        .from_writer(Vec::new());
-    for record in reader.records() {
-        let record = record.map_err(|e| CoreError::Csv(e.to_string()))?;
-        writer
-            .write_record(&record)
-            .map_err(|e| CoreError::Csv(e.to_string()))?;
-    }
-    let bytes = writer
-        .into_inner()
-        .map_err(|e| CoreError::Csv(e.to_string()))?;
-    String::from_utf8(bytes).map_err(|e| CoreError::Csv(e.to_string()))
-}
-
 /// JSON 转 YAML。
 pub fn json_to_yaml(input: &str) -> Result<String> {
     let value: serde_json::Value = serde_json::from_str(input)?;
@@ -443,6 +419,11 @@ fn format_radix(value: i128, radix: u32) -> String {
         out.push('-');
     }
     out.iter().rev().collect()
+}
+
+/// 生成随机 UUID v4 字符串。
+pub fn generate_uuid_v4() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// Base64 编码（标准字母表）。
@@ -574,9 +555,6 @@ mod tests {
         assert!(xml.contains("<root>"));
         assert!(xml.contains("<item a=\"1\">hi</item>"));
         assert!(format_xml("<root><bad></root>").is_err());
-
-        let csv = format_csv("a,b\n1,2\n", b',').unwrap();
-        assert_eq!(csv, "a,b\n1,2\n");
     }
 
     #[test]
@@ -608,5 +586,20 @@ mod radix_tests {
         assert_eq!(convert_radix("1_000", 10, 16).unwrap(), "3E8");
         assert!(convert_radix("xyz", 10, 16).is_err());
         assert!(convert_radix("", 10, 16).is_err());
+    }
+}
+
+#[cfg(test)]
+mod uuid_tests {
+    use super::*;
+
+    #[test]
+    fn generates_rfc4122_v4_uuids() {
+        let first = generate_uuid_v4();
+        let second = generate_uuid_v4();
+        assert_eq!(first.len(), 36);
+        assert_ne!(first, second);
+        let parsed = uuid::Uuid::parse_str(&first).unwrap();
+        assert_eq!(parsed.get_version_num(), 4);
     }
 }

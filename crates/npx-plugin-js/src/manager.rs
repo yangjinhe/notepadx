@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use tokio::sync::OnceCell;
+
 use async_trait::async_trait;
 use npx_core::{CommandDescriptor, DocumentId};
 use npx_plugin_api::{
@@ -14,11 +16,12 @@ use npx_plugin_api::{
 
 use crate::runtime::JsPluginInstance;
 
-/// 已加载插件及其磁盘位置（用于热重载）。
+/// 已加载插件及其磁盘位置（用于热重载）；QuickJS VM 在首次派发命令时懒初始化。
 struct LoadedPlugin {
     manifest: PluginManifest,
     dir: Option<PathBuf>,
-    instance: Arc<JsPluginInstance>,
+    source: String,
+    instance: OnceCell<Arc<JsPluginInstance>>,
 }
 
 /// QuickJS 插件管理器，实现 `PluginRuntime`。
@@ -45,8 +48,7 @@ impl QuickJsPluginManager {
     ) -> Result<PluginManifest, PluginError> {
         let dir = dir.as_ref();
         let (manifest, source) = read_plugin_dir(dir)?;
-        self.insert_plugin(manifest.clone(), source, Some(dir.to_path_buf()))
-            .await?;
+        self.insert_plugin(manifest.clone(), source, Some(dir.to_path_buf()))?;
         Ok(manifest)
     }
 
@@ -75,28 +77,22 @@ impl QuickJsPluginManager {
         manifest: PluginManifest,
         source: String,
     ) -> Result<(), PluginError> {
-        self.insert_plugin(manifest, source, None).await
+        self.insert_plugin(manifest, source, None)
     }
 
-    /// 组装实例并原子替换同 ID 插件。
-    async fn insert_plugin(
+    /// 校验并登记插件；暂不创建 QuickJS 运行时，等到首次派发命令再初始化。
+    fn insert_plugin(
         &self,
         manifest: PluginManifest,
         source: String,
         dir: Option<PathBuf>,
     ) -> Result<(), PluginError> {
         manifest.validate()?;
-        let instance = JsPluginInstance::new(
-            manifest.clone(),
-            source.clone(),
-            self.host.clone(),
-            self.config.clone(),
-        )
-        .await?;
         let loaded = Arc::new(LoadedPlugin {
             manifest: manifest.clone(),
             dir,
-            instance: Arc::new(instance),
+            source,
+            instance: OnceCell::new(),
         });
         let mut guard = self
             .plugins
@@ -104,6 +100,26 @@ impl QuickJsPluginManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.insert(manifest.id.clone(), loaded);
         Ok(())
+    }
+
+    /// 获取插件实例，首次访问时在异步运行时中创建 QuickJS 上下文。
+    async fn instance_for(
+        &self,
+        loaded: &Arc<LoadedPlugin>,
+    ) -> Result<Arc<JsPluginInstance>, PluginError> {
+        let manifest = loaded.manifest.clone();
+        let source = loaded.source.clone();
+        let host = self.host.clone();
+        let config = self.config.clone();
+        let instance = loaded
+            .instance
+            .get_or_try_init(|| async move {
+                JsPluginInstance::new(manifest, source, host, config)
+                    .await
+                    .map(Arc::new)
+            })
+            .await?;
+        Ok(instance.clone())
     }
 
     /// 返回当前全部插件命令描述符，可直接注册到核心命令表。
@@ -150,7 +166,7 @@ impl QuickJsPluginManager {
                 manifest.id
             )));
         }
-        self.insert_plugin(manifest, source, Some(dir)).await
+        self.insert_plugin(manifest, source, Some(dir))
     }
 
     fn get_loaded(&self, plugin_id: &str) -> Result<Arc<LoadedPlugin>, PluginError> {
@@ -213,7 +229,8 @@ impl PluginRuntime for QuickJsPluginManager {
         if loaded.manifest.command(command_id).is_none() {
             return Err(PluginError::CommandNotFound(command_id.to_string()));
         }
-        loaded.instance.dispatch(call).await
+        let instance = self.instance_for(&loaded).await?;
+        instance.dispatch(call).await
     }
 }
 

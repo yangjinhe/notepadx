@@ -458,37 +458,82 @@ impl Workspace {
     // 外部文件监控
     // ---------------------------------------------------------------------
 
-    /// 检查已打开磁盘文件是否被外部修改；跳过忽略过的同一指纹。
-    pub(super) fn check_external_changes(&mut self, cx: &mut Context<Self>) {
-        if self.pending_external_change.is_some() || self.has_modal_open() {
+    /// 在主线程收集已打开磁盘文件快照，把文件元数据读取交给后台线程。
+    pub(super) fn poll_external_changes(&mut self, cx: &mut Context<Self>) {
+        if self.external_watch_busy
+            || self.pending_external_change.is_some()
+            || self.has_modal_open()
+        {
             return;
         }
-        let doc_ids: Vec<DocumentId> = self.documents.order().to_vec();
-        for doc_id in doc_ids {
-            let Some(doc) = self.documents.get(doc_id) else {
+        let snapshot: Vec<(DocumentId, String, PathBuf, Option<DiskFingerprint>)> = self
+            .documents
+            .iter()
+            .filter_map(|doc| {
+                let path = doc.path()?.to_path_buf();
+                Some((
+                    doc.id(),
+                    doc.title().to_string(),
+                    path,
+                    doc.disk_fingerprint(),
+                ))
+            })
+            .collect();
+        if snapshot.is_empty() {
+            return;
+        }
+        self.external_watch_busy = true;
+        let tx = self.external_watch_tx.clone();
+        self.runtime.spawn_blocking(move || {
+            let changes: Vec<ExternalWatchChange> = snapshot
+                .into_iter()
+                .filter_map(|(doc_id, title, path, expected)| {
+                    let current = disk_fingerprint(&path);
+                    (current != expected).then_some(ExternalWatchChange {
+                        doc_id,
+                        title,
+                        expected,
+                        current,
+                    })
+                })
+                .collect();
+            let _ = tx.send(changes);
+        });
+        let _ = cx;
+    }
+
+    /// 处理后台文件指纹扫描结果，仅对仍然有效且未被忽略的变更弹窗提示。
+    pub(super) fn handle_external_watch_changes(
+        &mut self,
+        changes: Vec<ExternalWatchChange>,
+        cx: &mut Context<Self>,
+    ) {
+        self.external_watch_busy = false;
+        if self.pending_external_change.is_some() {
+            return;
+        }
+        for change in changes {
+            let Some(doc) = self.documents.get(change.doc_id) else {
                 continue;
             };
-            let Some(path) = doc.path() else {
-                continue;
-            };
-            let current = disk_fingerprint(path);
-            if current == doc.disk_fingerprint() {
+            // 扫描期间文档可能已被保存或关闭，忽略过期的指纹比较结果。
+            if doc.disk_fingerprint() != change.expected {
                 continue;
             }
             if self
                 .external_ignored
-                .get(&doc_id)
-                .is_some_and(|ignored| *ignored == current)
+                .get(&change.doc_id)
+                .is_some_and(|ignored| *ignored == change.current)
             {
                 continue;
             }
             self.pending_external_change = Some(ExternalChangeDialog {
-                doc_id,
-                title: doc.title().to_string(),
+                doc_id: change.doc_id,
+                title: change.title.clone(),
             });
             self.status = StatusMessage::warn(format!(
                 "文件 {} 已被外部修改，请选择重新加载或忽略",
-                doc.title()
+                change.title
             ));
             cx.notify();
             return;
@@ -686,16 +731,57 @@ impl Workspace {
         let doc_id = doc.id();
         let content = doc.content().to_string();
         let range = self.selection_range_for_doc(doc_id, cx);
-        let has_selection = !range.is_empty()
-            && range.end <= content.len()
+        let valid_range = range.end <= content.len()
             && content.is_char_boundary(range.start)
-            && content.is_char_boundary(range.end)
-            && content.get(range.clone()).is_some();
+            && content.is_char_boundary(range.end);
+        let has_selection =
+            valid_range && !range.is_empty() && content.get(range.clone()).is_some();
         let target = if has_selection {
             content[range.clone()].to_string()
         } else {
             content.clone()
         };
+
+        // UUID 插入需要保留光标位置：空选区时在光标处插入，而非替换整篇文档。
+        if tool == "uuid_generate" {
+            let insert_range = if valid_range { range.clone() } else { 0..0 };
+            let mut next = content;
+            next.replace_range(insert_range, &generate_uuid_v4());
+            if let Some(doc) = self.documents.get_mut(doc_id) {
+                doc.set_content(next);
+            }
+            self.schedule_autosave(cx);
+            self.status = StatusMessage::success("已插入 UUID v4");
+            cx.notify();
+            return true;
+        }
+
+        // JWT 解码输出到新标签页，不修改当前文档。
+        if tool == "jwt_decode" {
+            let source = if has_selection {
+                target.clone()
+            } else {
+                content.clone()
+            };
+            match decode_jwt(&source) {
+                Ok(output) => {
+                    let id = self.documents.new_untitled();
+                    if let Some(doc) = self.documents.get_mut(id) {
+                        doc.set_title("JWT Payload");
+                        doc.set_syntax(SyntaxId::Json);
+                        doc.set_content(output);
+                    }
+                    self.side_by_side_diff = None;
+                    self.schedule_autosave(cx);
+                    self.status = StatusMessage::success("已解码 JWT Payload 到新标签页");
+                }
+                Err(err) => {
+                    self.status = StatusMessage::error(format!("JWT 解码失败: {err}"));
+                }
+            }
+            cx.notify();
+            return true;
+        }
 
         let transform: Result<(String, String), String> = match tool {
             "hash_md5" => Ok(("已计算 MD5".into(), hash_text(HashAlgorithm::Md5, &target))),
@@ -737,6 +823,25 @@ impl Workspace {
             "toml_to_json" => toml_to_json(&target)
                 .map(|out| ("已将 TOML 转为 JSON".into(), out))
                 .map_err(|e| e.to_string()),
+            "base64_encode" => Ok(("Base64 编码完成".into(), base64_encode(&target))),
+            "base64_decode" => base64_decode(&target)
+                .map(|out| ("Base64 解码完成".into(), out))
+                .map_err(|e| e.to_string()),
+            "url_encode" => Ok(("URL 编码完成".into(), url_encode(&target))),
+            "url_decode" => url_decode(&target)
+                .map(|out| ("URL 解码完成".into(), out))
+                .map_err(|e| e.to_string()),
+            "hex_encode" => Ok(("Hex 编码完成".into(), hex_encode(&target))),
+            "hex_decode" => hex_decode(&target)
+                .map(|out| ("Hex 解码完成".into(), out))
+                .map_err(|e| e.to_string()),
+            "sort_lines" => Ok((
+                "已排序行".into(),
+                sort_lines(&target, &SortOptions::default()),
+            )),
+            "dedupe_lines" => Ok(("已行去重".into(), npx_core::dedupe_lines(&target, true))),
+            "remove_empty_lines" => Ok(("已移除空行".into(), remove_empty_lines(&target))),
+            "trim_trailing" => Ok(("已去除行尾空白".into(), trim_trailing_whitespace(&target))),
             _ => return false,
         };
 

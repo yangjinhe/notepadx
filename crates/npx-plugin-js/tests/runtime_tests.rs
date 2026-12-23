@@ -661,3 +661,22 @@ async fn memory_limit_stops_runaway_allocation() {
         other => panic!("应返回内存超限错误，实际: {other:?}"),
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_vm_is_initialized_lazily_on_first_dispatch() {
+    let host = MockHost::new("abc", "abc");
+    let manager = QuickJsPluginManager::new(host, fast_config());
+    // 语法错误在加载阶段不会触发解析：VM 还未创建，只登记清单与命令。
+    manager
+        .load_inline(
+            manifest("lazy", "lazy.run", vec![]),
+            "globalThis.onCommand = async function(ctx) { this is not valid js }".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(manager.command_descriptors().len(), 1);
+    let result = manager
+        .execute_command("lazy", "lazy.run", DocumentId::new(), 0)
+        .await;
+    assert!(matches!(result, Err(PluginError::Script(_))));
+}

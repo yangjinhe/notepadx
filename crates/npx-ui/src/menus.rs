@@ -395,10 +395,60 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                     "格式化 HTML",
                     MenuAction::RunCommand("tools.html_format".into()),
                 ),
-                item("排序行", MenuAction::RunCommand("tools.sort_lines".into())),
-                item(
-                    "行去重",
-                    MenuAction::RunCommand("tools.dedupe_lines".into()),
+                submenu(
+                    "行处理",
+                    vec![
+                        item("排序行", MenuAction::RunCommand("tools.sort_lines".into())),
+                        item(
+                            "行去重",
+                            MenuAction::RunCommand("tools.dedupe_lines".into()),
+                        ),
+                        item(
+                            "移除空行",
+                            MenuAction::RunCommand("tools.remove_empty_lines".into()),
+                        ),
+                        item(
+                            "去除行尾空白",
+                            MenuAction::RunCommand("tools.trim_trailing".into()),
+                        ),
+                    ],
+                ),
+                submenu(
+                    "编码转换",
+                    vec![
+                        item(
+                            "Base64 编码",
+                            MenuAction::RunCommand("tools.base64_encode".into()),
+                        ),
+                        item(
+                            "Base64 解码",
+                            MenuAction::RunCommand("tools.base64_decode".into()),
+                        ),
+                        item(
+                            "URL 编码",
+                            MenuAction::RunCommand("tools.url_encode".into()),
+                        ),
+                        item(
+                            "URL 解码",
+                            MenuAction::RunCommand("tools.url_decode".into()),
+                        ),
+                        item(
+                            "Hex 编码",
+                            MenuAction::RunCommand("tools.hex_encode".into()),
+                        ),
+                        item(
+                            "Hex 解码",
+                            MenuAction::RunCommand("tools.hex_decode".into()),
+                        ),
+                        item(
+                            "解码 JWT Payload 到新标签页",
+                            MenuAction::RunCommand("tools.jwt_decode".into()),
+                        ),
+                        item(
+                            "插入 UUID v4",
+                            MenuAction::RunCommand("tools.uuid_generate".into()),
+                        ),
+                    ],
                 ),
                 MenuEntry::Separator,
                 submenu(
@@ -754,7 +804,7 @@ mod tests {
             MenuEntry::Submenu { label, .. } if label == "代码折叠"
         )));
         let tools = specs.iter().find(|spec| spec.label == "工具").unwrap();
-        for label in ["哈希", "进制转换", "结构化转换"] {
+        for label in ["行处理", "编码转换", "哈希", "进制转换", "结构化转换"] {
             assert!(tools.entries.iter().any(|entry| matches!(
                 entry,
                 MenuEntry::Submenu { label: sub, .. } if sub == label

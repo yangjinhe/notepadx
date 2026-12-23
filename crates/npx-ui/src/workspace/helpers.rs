@@ -60,9 +60,30 @@ pub(super) fn build_editor_context_menu(
                 .menu("校验 JSON", context_menu_command("tools.json_validate"))
                 .menu("格式化 XML", context_menu_command("tools.xml_format"))
                 .menu("格式化 HTML", context_menu_command("tools.html_format"))
-                .menu("排序行", context_menu_command("tools.sort_lines"))
-                .menu("行去重", context_menu_command("tools.dedupe_lines"))
                 .separator()
+                .submenu(
+                    "行处理",
+                    NativeMenu::new()
+                        .menu("排序行", context_menu_command("tools.sort_lines"))
+                        .menu("行去重", context_menu_command("tools.dedupe_lines"))
+                        .menu("移除空行", context_menu_command("tools.remove_empty_lines"))
+                        .menu("去除行尾空白", context_menu_command("tools.trim_trailing")),
+                )
+                .submenu(
+                    "编码转换",
+                    NativeMenu::new()
+                        .menu("Base64 编码", context_menu_command("tools.base64_encode"))
+                        .menu("Base64 解码", context_menu_command("tools.base64_decode"))
+                        .menu("URL 编码", context_menu_command("tools.url_encode"))
+                        .menu("URL 解码", context_menu_command("tools.url_decode"))
+                        .menu("Hex 编码", context_menu_command("tools.hex_encode"))
+                        .menu("Hex 解码", context_menu_command("tools.hex_decode"))
+                        .menu(
+                            "解码 JWT Payload 到新标签页",
+                            context_menu_command("tools.jwt_decode"),
+                        )
+                        .menu("插入 UUID v4", context_menu_command("tools.uuid_generate")),
+                )
                 .submenu(
                     "哈希",
                     NativeMenu::new()

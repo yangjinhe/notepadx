@@ -73,7 +73,7 @@ globalThis.onCommand = async function (ctx) {
 
 ## 运行时护栏
 
-- 单插件独立 QuickJS 运行时与上下文，全局对象互不污染。
+- 单插件独立 QuickJS 运行时与上下文，全局对象互不污染；启动时仅登记 manifest 与命令，首次执行命令时才创建 VM 并解析脚本。
 - 默认内存上限 32MB、栈上限 512KB、同步执行超时 5 秒；等待用户输入/网络期间暂停超时计时。
 - `while (true) {}` 会在超时后被 QuickJS interrupt handler 中断，不影响宿主与其他插件。
 - 插件脚本加载时会检查 `globalThis.onCommand` 是否为函数。
@@ -109,4 +109,3 @@ globalThis.onCommand = async function (ctx) {
 ## 内置插件
 
 - `ai-transform`：OpenAI 兼容接口（默认本地 Ollama `http://localhost:11434/v1`）改写/提问选中文本，Inline Diff 采纳。
-- `text-utils`：Base64/URL/Hex 编解码、JWT payload 解码到新标签、UUID 生成、行排序/去重/去空行/去行尾空白。

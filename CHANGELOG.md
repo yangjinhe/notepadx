@@ -2,6 +2,37 @@
 
 ## 未发布
 
+### 变更
+
+- **文本工具统一收归核心**：移除内置 `text-utils` 插件，Base64 / URL / Hex 编解码、JWT
+  Payload 解码到新标签页、UUID v4 插入、移除空行、去除行尾空白全部由核心 Rust 命令提供，
+  与已有排序 / 去重共用同一套“选区优先，无选区处理全文”逻辑；内置插件仅保留
+  `ai-transform`，命令面板不再出现重复项。
+- **QuickJS 插件 VM 懒加载**：启动阶段只校验并登记插件 manifest 与源码，首次派发命令时才
+  创建 `AsyncRuntime` / `AsyncContext` 并执行脚本，普通文本编辑不再支付内置/外部插件 VM
+  初始化成本；首次授权与热重载行为保持不变。
+- **发布包与依赖清理**：发布产物不再重复拷贝已被 `include_str!` 内置的 `plugins-builtin`
+  源码；移除未使用的 `csv` 依赖与核心 `format_csv`、`reqwest` 的 `json` 特性、
+  `tokio` 的 `fs` 特性；`similar` 对齐到 `gpui-component` 使用的 2.7 版本，消除重复编译；
+  `UiHostBridge` 将 HTTP 客户端初始化失败延迟到实际请求时报告，删除 `FailingHostBridge`
+  兜底样板。
+- **应用资源按需内嵌**：桌面入口改用 `gpui-kit` 默认组件图标子集，并只额外内嵌应用实际
+  使用的 9 个图标（X / Download / FilePlus / Save / Command / FileDiff / Code / Columns2 / FolderX），
+  不再把整套 1800+ Lucide SVG 资源打入主程序。
+
+### 性能
+
+- **Release 构建优化**：启用 `lto = "fat"`、`opt-level = "s"`、`panic = "abort"`，同时为
+  `npx-core` 保留 `opt-level = 3`，兼顾体积与文本搜索/Diff/编码转换吞吐。
+- **大文件交互热点修复**：同词高亮在选区为空、选区过长或文档超过 2 MiB 时直接清空并返回，
+  不再每次光标移动/按键都拷贝整篇文档；Markdown 预览只在预览/分栏模式下创建或更新
+  `TextViewState`，源码模式编辑不再触发全文拷贝与 Markdown 解析；内容语法探测上限从
+  1 MiB 降到 64 KiB，并仅在首尾括号闭合时尝试 JSON 解析。
+- **移除空闲忙轮询**：插件桥接队列改为事件驱动 `recv().await`，打开文件 URL 队列改为
+  `Notify` 唤醒，外部文件指纹扫描移交后台线程执行，主线程不再每秒同步调用 `fs::metadata`。
+- 本地 Linux 复测：未压缩 release 二进制约 94 MB → 75 MB（-20%），`.tar.gz` 约 23 MB
+  → 16 MB（-31%）；默认保留全部 39 种语言语法高亮，tree-sitter 语言裁剪仍需产品确认。
+
 ### 修复
 
 - **工作区无法关闭与顶层无法折叠**：工作区标题栏新增“关闭工作区”按钮并清除持久化的

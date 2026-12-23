@@ -14,7 +14,7 @@ use gpui_kit::{
     component::ActiveTheme as _, rgba, App, AppContext as _, Context, Entity, HighlightStyle,
     ScrollHandle, Subscription, Window,
 };
-use npx_core::{Document, SyntaxId};
+use npx_core::{Document, MarkdownViewMode, SyntaxId};
 
 use crate::workspace::Workspace;
 
@@ -124,9 +124,15 @@ impl EditorSlot {
 
     /// 同步 Markdown 预览状态：首次创建 `TextViewState`，内容变化时更新文本。
     ///
-    /// 预览状态按标签页持久化，切换标签不会重建解析器或把内容高度瞬间清空。
+    /// 预览状态按标签页持久化，切换标签不会重建解析器或把内容高度瞬间清空；
+    /// 源码模式下预览不可见，跳过全文拷贝与 Markdown 解析。
     pub fn sync_preview(&mut self, doc: &Document, cx: &mut Context<Workspace>) {
-        if !matches!(doc.syntax(), SyntaxId::Markdown) {
+        if !matches!(doc.syntax(), SyntaxId::Markdown)
+            || !matches!(
+                doc.markdown_view_mode(),
+                MarkdownViewMode::Preview | MarkdownViewMode::Split
+            )
+        {
             return;
         }
         let revision = doc.revision();
@@ -212,10 +218,18 @@ impl EditorSlot {
     /// 根据当前选区刷新同内容高亮：选中单个单词或单行内容时，
     /// 在编辑器内高亮其他相同片段（跳过当前选区本身）。
     pub fn refresh_match_highlights(&mut self, cx: &mut Context<Workspace>) {
-        let (selection, content) = {
+        let (selection, document_bytes) = {
             let state = self.state.read(cx);
-            (state.selected_range(), state.value().to_string())
+            (state.selected_range(), state.text().len())
         };
+        let too_large = document_bytes > MAX_HIGHLIGHT_DOC_BYTES
+            || selection.end.saturating_sub(selection.start) > MAX_HIGHLIGHT_NEEDLE_BYTES;
+        // 空选区、超长选区或超大文档直接清空已有高亮，避免每次光标移动都拷贝整篇文本。
+        if selection.is_empty() || too_large {
+            self.clear_match_highlights(cx);
+            return;
+        }
+        let content = self.state.read(cx).value().to_string();
         let ranges = find_selection_matches(&content, &selection);
         if let Some(collection) = &self.match_highlights {
             if collection.get_ranges(cx) == ranges {
@@ -229,6 +243,15 @@ impl EditorSlot {
                 state.create_decorations_collection(decorations, cx)
             });
             self.match_highlights = Some(collection);
+        }
+    }
+
+    /// 清空同词高亮集合，保留句柄以便下次选区变化时复用。
+    fn clear_match_highlights(&mut self, cx: &mut Context<Workspace>) {
+        if let Some(collection) = &self.match_highlights {
+            if !collection.get_ranges(cx).is_empty() {
+                collection.set(Vec::new(), cx);
+            }
         }
     }
 
@@ -259,6 +282,10 @@ impl EditorSlot {
 const MAX_HIGHLIGHT_NEEDLE_CHARS: usize = 200;
 /// 单次最多高亮的命中数量，防止超大文件产生过多装饰拖慢绘制。
 const MAX_HIGHLIGHT_MATCHES: usize = 500;
+/// 选区高亮允许的最大 UTF-8 字节数（200 字符按 4 字节上界估算）。
+const MAX_HIGHLIGHT_NEEDLE_BYTES: usize = MAX_HIGHLIGHT_NEEDLE_CHARS * 4;
+/// 文档超过该体积时跳过全篇同词查找，避免大文件选中单词触发 O(n) 拷贝与扫描。
+const MAX_HIGHLIGHT_DOC_BYTES: usize = 2 * 1024 * 1024;
 
 /// 计算编辑器中与当前选区内容相同的所有位置（UTF-8 字节范围）。
 ///

@@ -31,7 +31,7 @@ notepadx/
 - `npx-ui/src/search_panel.rs`：在文件中搜索面板输入与结果状态。
 - `npx-ui/src/diff_view.rs`：并排 Diff 渲染、差异跳转与当前差异行高亮。
 - `npx-ui/src/updater.rs`：GitHub Release 更新检查、版本比较与 `updater.json` 持久化。
-- `npx-ui/src/editor_view.rs`、`bridge.rs`：编辑器状态绑定/选区同词高亮/书签装饰与插件主线程桥接（含 `FailingHostBridge` 兜底实现）。
+- `npx-ui/src/editor_view.rs`、`bridge.rs`：编辑器状态绑定/选区同词高亮/书签装饰与插件主线程桥接（HTTP 客户端初始化失败仅在请求时报告）。
 
 ## 依赖方向
 

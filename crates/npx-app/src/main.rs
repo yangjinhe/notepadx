@@ -12,7 +12,14 @@ use gpui_kit::{px, AppContext as _, Size, TaskExt as _, WindowOptions};
 use npx_ui::workspace::BootConfig;
 use npx_ui::Workspace;
 
-/// 在 GPUI 内置图标资源之上附加应用自己的图片资源（标题栏 Logo）。
+// 仅内嵌应用实际用到的额外图标；gpui-component 内部图标由默认 Assets 子集提供，
+// 避免把整套 1800+ 个 Lucide SVG 全部打进主程序。
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [X, Download, FilePlus, Save, Command, FileDiff, Code, Columns2, FolderX]
+);
+
+/// 在 GPUI 默认组件图标资源之上附加应用自己使用的额外图标与标题栏 Logo。
 struct AppAssets;
 
 impl gpui_kit::AssetSource for AppAssets {
@@ -22,11 +29,15 @@ impl gpui_kit::AssetSource for AppAssets {
                 "../../../assets/icons/app-logo.png"
             ))));
         }
-        gpui_kit::assets::AllAssets.load(path)
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
-        let mut items = gpui_kit::assets::AllAssets.list(path)?;
+        let mut items = gpui_kit::assets::Assets.list(path)?;
+        items.extend(ExtraIcons.list(path)?);
         if "icons/app-logo.png".starts_with(path) {
             items.push("icons/app-logo.png".into());
         }
@@ -62,9 +73,11 @@ fn main() -> ExitCode {
     let _ = std::fs::create_dir_all(&data_dir);
     let _ = std::fs::create_dir_all(data_dir.join("plugins"));
 
-    // 平台“打开方式/右键打开”回调可能早于窗口创建触发，先写入共享队列。
+    // 平台“打开方式/右键打开”回调可能早于窗口创建触发，先写入共享队列并唤醒消费任务。
     let open_urls = Arc::new(Mutex::new(Vec::<String>::new()));
     let open_urls_for_cb = open_urls.clone();
+    let open_urls_notify = Arc::new(tokio::sync::Notify::new());
+    let open_urls_notify_for_cb = open_urls_notify.clone();
     let boot = BootConfig {
         data_dir,
         initial_files: parsed.files,
@@ -75,6 +88,7 @@ fn main() -> ExitCode {
         initial_encoding: parsed.encoding,
         initial_eol: parsed.eol,
         open_urls,
+        open_urls_notify,
     };
 
     // 桌面文本编辑器关闭最后一个窗口即退出；macOS 默认会保留无窗口进程，
@@ -86,6 +100,7 @@ fn main() -> ExitCode {
         if let Ok(mut guard) = open_urls_for_cb.lock() {
             guard.extend(urls);
         }
+        open_urls_notify_for_cb.notify_one();
     });
     application.run(move |cx| {
         gpui_kit::init(cx);

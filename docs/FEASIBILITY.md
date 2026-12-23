@@ -9,7 +9,7 @@
 | 计划点 | 可行性判断 | 现状与注意点 |
 | :--- | :--- | :--- |
 | Rust + GPUI + `gpui-component` | ✅ 可行 | 采用 `gpui-kit 1.0` 统一入口（内含 `gpui 0.3` + `gpui-component 1.0`）。API 迭代很快，已固定版本并封装在 `npx-ui`；Linux 已通过 `xvfb` + lavapipe 软件 Vulkan 启动冒烟。 |
-| `rquickjs` 异步插件运行时 | ✅ 可行 | 启用 `futures + parallel`，每插件独立 `AsyncRuntime/AsyncContext`；已验证异步宿主调用、受控 HTTP、死循环中断（150ms）、4MB 内存上限拦截与热重载。 |
+| `rquickjs` 异步插件运行时 | ✅ 可行 | 启用 `futures + parallel`，每插件独立 `AsyncRuntime/AsyncContext`（首次执行命令时按需创建）；已验证异步宿主调用、受控 HTTP、死循环中断（150ms）、4MB 内存上限拦截与热重载。 |
 | 编码/换行/会话恢复 | ✅ 可行 | `chardetng + encoding_rs`；UTF-16 编码由我们自己实现（`encoding_rs` 不提供 UTF-16 输出）；会话采用 500ms 防抖后台线程 + `.tmp` 原子替换，已覆盖 GBK/UTF-16/残缺 `.tmp`/外部修改检测测试。 |
 | 乐观锁防 AI 覆盖用户输入 | ✅ 可行 | 文档 `revision` 每次内容变化递增；插件上下文记录调用开始时的 revision，宿主写回前校验；测试模拟“弹窗等待期间用户编辑”并返回明确冲突。 |
 | 声明式权限与 HTTP 白名单 | ✅ 可行 | `manifest.json` 的 `permissions.http` 支持 `https://*.example.com/path/*` 与端口；运行时禁用重定向，避免跳转绕过白名单；未授权请求在发起前拒绝。 |

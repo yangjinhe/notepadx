@@ -337,7 +337,7 @@ impl SyntaxId {
     /// 仅根据内容特征推断语言；无法判断时返回 `None`。
     fn detect_from_content(content: &str) -> Option<Self> {
         // 超大文件每次按键都做完整解析代价过高，内容探测设定上限。
-        const MAX_DETECT_BYTES: usize = 1024 * 1024;
+        const MAX_DETECT_BYTES: usize = 64 * 1024;
         if content.is_empty() || content.len() > MAX_DETECT_BYTES {
             return None;
         }
@@ -373,7 +373,10 @@ impl SyntaxId {
             }
         }
         let trimmed = content.trim_start();
+        let trimmed_end = trimmed.trim_end();
+        // 仅当首尾括号闭合时才尝试 JSON 解析，避免用户连续输入时每个按键都跑完整解析。
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
+            && (trimmed_end.ends_with('}') || trimmed_end.ends_with(']'))
             && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
         {
             return Some(Self::Json);
