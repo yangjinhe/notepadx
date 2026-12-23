@@ -19,7 +19,7 @@ use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, ResizableState};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, RopeExt as _, Selectable as _, Sizable as _, TitleBar,
+    h_flex, v_flex, ActiveTheme as _, Icon, RopeExt as _, Selectable as _, Sizable as _, TitleBar,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -53,7 +53,7 @@ use crate::diff_view::{
 use crate::editor_view::EditorSlot;
 use crate::find_bar::FindState;
 use crate::folder::{FolderSession, FolderState};
-use crate::markdown_view::{extract_outline, outline_label, preview_element};
+use crate::markdown_view::{extract_outline, preview_element};
 use crate::menus;
 use crate::plugin_modal::{PendingDiffProposal, PendingPick, PendingPrompt, StatusMessage};
 use crate::search_panel::FileSearchState;
@@ -1637,10 +1637,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_sidebar = true;
-        let input = self.search.query_input.clone();
-        self.focus_input(&input, window, cx);
-        cx.notify();
+        self.open_search_panel(Some(window), cx);
     }
 
     fn on_toggle_palette(

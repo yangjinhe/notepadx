@@ -144,7 +144,36 @@ impl Workspace {
     /// 把搜索范围设置为指定目录（用于文件夹右键/按钮发起搜索）。
     pub(super) fn set_search_root(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.search.root = Some(dir);
+        self.search.visible = true;
         self.show_sidebar = true;
+        cx.notify();
+    }
+
+    /// 展开侧栏搜索面板并聚焦查询输入框。
+    pub(super) fn open_search_panel(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.search.visible = true;
+        self.show_sidebar = true;
+        if let Some(window) = window {
+            let input = self.search.query_input.clone();
+            self.focus_input(&input, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 收起侧栏搜索面板；若正在搜索则取消后台任务。
+    pub(super) fn close_search_panel(&mut self, cx: &mut Context<Self>) {
+        if self.search.running {
+            if let Some(cancel) = self.search.cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.search_epoch = self.search_epoch.wrapping_add(1);
+            self.search.running = false;
+        }
+        self.search.visible = false;
         cx.notify();
     }
 
@@ -196,6 +225,7 @@ impl Workspace {
         self.search.cancel = Some(cancel.clone());
         self.search_epoch = self.search_epoch.wrapping_add(1);
         let epoch = self.search_epoch;
+        self.search.visible = true;
         self.search.running = true;
         self.search.report = None;
         self.search.status = Some(format!("正在搜索 {} ...", root.display()));

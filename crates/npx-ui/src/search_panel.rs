@@ -22,6 +22,8 @@ pub struct FileSearchState {
     pub report: Option<FileSearchReport>,
     pub status: Option<String>,
     pub cancel: Option<Arc<AtomicBool>>,
+    /// 侧栏“在文件中搜索”面板是否展开；按需显示，避免侧栏始终堆满区块。
+    pub visible: bool,
 }
 
 impl FileSearchState {
@@ -43,6 +45,7 @@ impl FileSearchState {
             report: None,
             status: None,
             cancel: None,
+            visible: false,
         }
     }
 

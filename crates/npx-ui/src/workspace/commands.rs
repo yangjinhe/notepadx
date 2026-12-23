@@ -281,12 +281,7 @@ impl Workspace {
         match id {
             "file.open_folder" => self.open_folder_dialog(cx),
             "search.in_files" => {
-                self.show_sidebar = true;
-                let input = self.search.query_input.clone();
-                if let Some(window) = window.as_deref_mut() {
-                    self.focus_input(&input, window, cx);
-                }
-                cx.notify();
+                self.open_search_panel(window.as_deref_mut(), cx);
             }
             "app.settings" => self.open_settings(cx),
             "edit.toggle_bookmark" => self.toggle_bookmark(cx),

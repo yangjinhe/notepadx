@@ -27,7 +27,7 @@
 | 插件协议：`manifest.json`、声明式权限、HTTP 域名白名单（禁用重定向）、`HostBridge` | ✅ |
 | QuickJS 运行时：每插件独立运行时/上下文、32MB 内存上限、死循环超时中断、沙箱测试 | ✅ |
 | 插件热重载、内置 2 款插件（`ai-transform` / `text-utils`） | ✅ |
-| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单、选中同内容高亮、书签与折叠）、侧栏（文档、只读文件夹工作区、在文件中搜索、书签、Markdown 大纲、插件）、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff（差异跳转）、Inline Diff Accept/Reject、全局设置、插件首次授权、外部文件修改监控、关于弹窗与版本更新检查、状态栏 | ✅ |
+| GPUI 工作区：标签栏、代码编辑器（自定义右键菜单、选中同内容高亮、书签与折叠）、按需展示的侧栏（文档、只读文件夹工作区、在文件中搜索、书签、Markdown 大纲）、Markdown 源码/预览/可拖动分栏三模式、查找替换条、命令面板、并排 Diff（差异跳转）、Inline Diff Accept/Reject、全局设置、插件首次授权、外部文件修改监控、关于弹窗与版本更新检查、状态栏 | ✅ |
 | 便携模式（`--portable` 或可执行文件旁存在 `portable/`）与 CLI（`--diff a b`、`--goto L[,C]`、`--find TEXT`、`--encoding NAME`、`--eol STYLE`、多文件） | ✅ |
 | GitHub Actions：三端 CI（fmt/clippy/test/check）与 tag 发布（Linux tar.gz、macOS dmg/zip、Windows zip） | ✅ |
 | 批量替换、三端真机 IME 验证、列块编辑/多光标、单实例、原生菜单/托盘、安装包签名、AppImage/MSI | ⏳ 见 [`docs/ROADMAP.md`](docs/ROADMAP.md) |
