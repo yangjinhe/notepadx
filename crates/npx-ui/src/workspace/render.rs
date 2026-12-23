@@ -541,20 +541,65 @@ impl Workspace {
                                             .on_click(cx.listener(|this, _, _window, cx| {
                                                 this.refresh_folder(cx);
                                             })),
+                                    )
+                                    .child(
+                                        Button::new("folder-close")
+                                            .ghost()
+                                            .compact()
+                                            .icon(IconName::FolderX)
+                                            .tooltip("关闭工作区")
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.close_folder(cx);
+                                            })),
                                     ),
                             ),
                     )
                     .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .px_3()
-                            .pb_1()
-                            .child(Icon::new(IconName::FolderOpen).xsmall().text_color(muted))
-                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(
-                                Label::new(root_name).text_xs().text_color(muted).truncate(),
-                            )),
+                        div().w_full().px_2().child(
+                            h_flex()
+                                .id("folder-root-row")
+                                .h(px(26.))
+                                .flex_none()
+                                .items_center()
+                                .gap_1()
+                                .px_1()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(hover_bg))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.toggle_folder_root(cx);
+                                }))
+                                .child(
+                                    div().w(px(14.)).flex_none().flex().justify_center().child(
+                                        Icon::new(if folder.is_root_expanded() {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .xsmall()
+                                        .text_color(muted),
+                                    ),
+                                )
+                                .child(
+                                    div().w(px(14.)).flex_none().flex().justify_center().child(
+                                        Icon::new(if folder.is_root_expanded() {
+                                            IconName::FolderOpen
+                                        } else {
+                                            IconName::Folder
+                                        })
+                                        .xsmall()
+                                        .text_color(muted),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().min_w(px(0.)).overflow_hidden().child(
+                                        Label::new(root_name)
+                                            .text_sm()
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .truncate(),
+                                    ),
+                                ),
+                        ),
                     )
                     .child(tree)
                     .into_any_element(),

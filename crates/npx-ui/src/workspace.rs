@@ -572,7 +572,7 @@ impl Workspace {
             .and_then(|session: FolderSession| {
                 let root = session.root?;
                 root.is_dir()
-                    .then(|| FolderState::open(root, session.expanded))
+                    .then(|| FolderState::open(root, session.expanded, session.root_expanded))
             });
         let authorized_plugins = load_authorized_plugins(&boot.data_dir);
         let app_settings = load_app_settings(&boot.data_dir);
@@ -2148,6 +2148,7 @@ mod tests {
         let session = FolderSession {
             root: Some(PathBuf::from("/tmp/project")),
             expanded: vec![PathBuf::from("/tmp/project/src")],
+            root_expanded: true,
         };
         save_folder_session(dir.path(), &session).unwrap();
         let restored = load_folder_session(dir.path()).unwrap();

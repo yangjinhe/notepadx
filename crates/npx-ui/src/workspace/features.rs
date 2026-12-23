@@ -85,7 +85,7 @@ impl Workspace {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| canonical.display().to_string());
-        self.folder = Some(FolderState::open(canonical, Vec::new()));
+        self.folder = Some(FolderState::open(canonical, Vec::new(), true));
         self.persist_folder_session();
         self.status = StatusMessage::success(format!("已打开文件夹 {name}"));
         self.show_sidebar = true;
@@ -97,6 +97,27 @@ impl Workspace {
         if let Some(folder) = self.folder.as_mut() {
             folder.toggle_dir(dir);
             self.persist_folder_session();
+            cx.notify();
+        }
+    }
+
+    /// 切换顶层工作区根节点的展开/折叠状态并持久化。
+    pub(super) fn toggle_folder_root(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = self.folder.as_mut() {
+            folder.toggle_root();
+            self.persist_folder_session();
+            cx.notify();
+        }
+    }
+
+    /// 关闭当前文件树工作区并清除持久化的最近工作区状态。
+    pub(super) fn close_folder(&mut self, cx: &mut Context<Self>) {
+        if self.folder.take().is_some() {
+            if let Err(err) = save_folder_session(&self.data_dir, &FolderSession::default()) {
+                self.status = StatusMessage::error(format!("保存文件夹状态失败: {err}"));
+            } else {
+                self.status = StatusMessage::success("已关闭工作区");
+            }
             cx.notify();
         }
     }

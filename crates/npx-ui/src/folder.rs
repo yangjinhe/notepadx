@@ -6,12 +6,29 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 持久化的文件夹工作区状态（最近根目录与展开的目录列表）。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// 默认展开工作区根节点，兼容旧版 `folder_state.json` 缺失该字段的情况。
+fn default_root_expanded() -> bool {
+    true
+}
+
+/// 持久化的文件夹工作区状态（最近根目录、根节点展开状态与展开的目录列表）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderSession {
     pub root: Option<PathBuf>,
     #[serde(default)]
     pub expanded: Vec<PathBuf>,
+    #[serde(default = "default_root_expanded")]
+    pub root_expanded: bool,
+}
+
+impl Default for FolderSession {
+    fn default() -> Self {
+        Self {
+            root: None,
+            expanded: Vec::new(),
+            root_expanded: true,
+        }
+    }
 }
 
 /// 目录树中的单个条目。
@@ -35,15 +52,22 @@ pub struct FolderRow {
 #[derive(Debug, Clone)]
 pub struct FolderState {
     pub root: PathBuf,
+    /// 顶层根目录是否展开；折叠后隐藏整棵树但保留根目录行。
+    root_expanded: bool,
     expanded: HashSet<PathBuf>,
     entries: HashMap<PathBuf, Vec<FolderEntry>>,
 }
 
 impl FolderState {
-    /// 从根目录创建状态，并恢复仍然存在的展开目录。
-    pub fn open(root: PathBuf, expanded: impl IntoIterator<Item = PathBuf>) -> Self {
+    /// 从根目录创建状态，并恢复仍然存在的展开目录与根节点展开状态。
+    pub fn open(
+        root: PathBuf,
+        expanded: impl IntoIterator<Item = PathBuf>,
+        root_expanded: bool,
+    ) -> Self {
         let mut state = Self {
             root: root.clone(),
+            root_expanded,
             expanded: HashSet::new(),
             entries: HashMap::new(),
         };
@@ -103,6 +127,16 @@ impl FolderState {
         }
     }
 
+    /// 切换顶层工作区根节点的展开状态。
+    pub fn toggle_root(&mut self) {
+        self.root_expanded = !self.root_expanded;
+    }
+
+    /// 顶层工作区根节点是否处于展开状态。
+    pub fn is_root_expanded(&self) -> bool {
+        self.root_expanded
+    }
+
     /// 切换目录展开状态；目录不存在时忽略。
     pub fn toggle_dir(&mut self, dir: &Path) {
         if !dir.is_dir() {
@@ -129,8 +163,11 @@ impl FolderState {
         self.expanded.contains(dir)
     }
 
-    /// 生成当前可见的扁平行列表（深度用于缩进）。
+    /// 生成当前可见的扁平行列表（深度用于缩进）；根节点折叠时返回空列表。
     pub fn visible_rows(&self) -> Vec<FolderRow> {
+        if !self.root_expanded {
+            return Vec::new();
+        }
         let mut rows = Vec::new();
         self.collect_rows(&self.root, 0, &mut rows);
         rows
@@ -164,6 +201,7 @@ impl FolderState {
         FolderSession {
             root: Some(self.root.clone()),
             expanded,
+            root_expanded: self.root_expanded,
         }
     }
 }
@@ -180,7 +218,7 @@ mod tests {
         fs::create_dir(dir.path().join("sub")).unwrap();
         fs::write(dir.path().join("sub").join("inner.txt"), "i").unwrap();
 
-        let mut state = FolderState::open(dir.path().to_path_buf(), Vec::new());
+        let mut state = FolderState::open(dir.path().to_path_buf(), Vec::new(), true);
         let rows = state.visible_rows();
         assert_eq!(rows[0].name, "sub");
         assert!(rows[0].is_dir);
@@ -198,14 +236,38 @@ mod tests {
     fn refresh_picks_up_new_files_and_roundtrips_session() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("sub")).unwrap();
-        let mut state = FolderState::open(dir.path().to_path_buf(), Vec::new());
+        let mut state = FolderState::open(dir.path().to_path_buf(), Vec::new(), true);
         state.toggle_dir(&dir.path().join("sub"));
         fs::write(dir.path().join("new.txt"), "x").unwrap();
         state.refresh();
         assert!(state.visible_rows().iter().any(|r| r.name == "new.txt"));
 
         let session = state.session();
-        let restored = FolderState::open(session.root.unwrap(), session.expanded);
+        let restored = FolderState::open(
+            session.root.unwrap(),
+            session.expanded,
+            session.root_expanded,
+        );
         assert!(restored.is_expanded(&dir.path().join("sub")));
+    }
+    #[test]
+    fn root_can_collapse_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let mut state = FolderState::open(dir.path().to_path_buf(), Vec::new(), true);
+        assert!(state.is_root_expanded());
+        assert!(!state.visible_rows().is_empty());
+        state.toggle_root();
+        assert!(!state.is_root_expanded());
+        assert!(state.visible_rows().is_empty());
+
+        let session = state.session();
+        let restored = FolderState::open(
+            session.root.unwrap(),
+            session.expanded,
+            session.root_expanded,
+        );
+        assert!(!restored.is_root_expanded());
+        assert!(restored.visible_rows().is_empty());
     }
 }
