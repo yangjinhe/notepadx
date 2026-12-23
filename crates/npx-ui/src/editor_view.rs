@@ -9,11 +9,12 @@ use gpui_kit::component::input::{
     EditorState, InputEvent, LineDecoration, LineDecorationCollection, LineDecorationProvider,
     TextDecoration, TextDecorationCollection,
 };
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::{
     component::ActiveTheme as _, rgba, App, AppContext as _, Context, Entity, HighlightStyle,
-    Subscription, Window,
+    ScrollHandle, Subscription, Window,
 };
-use npx_core::Document;
+use npx_core::{Document, SyntaxId};
 
 use crate::workspace::Workspace;
 
@@ -32,6 +33,12 @@ pub struct EditorSlot {
     pub bookmarks: Rc<RefCell<BTreeSet<usize>>>,
     /// 书签行装饰集合；仅用于保持集合句柄存活。
     _bookmark_collection: LineDecorationCollection,
+    /// Markdown 预览滚动位置；每个标签页独立保存，切换标签后恢复原位置。
+    pub preview_scroll: ScrollHandle,
+    /// 持久化 Markdown 预览解析状态，避免切换标签时重建并丢失高度/位置。
+    pub preview_state: Option<Entity<TextViewState>>,
+    /// 最近同步到预览状态的文档 revision。
+    preview_revision: u64,
 }
 
 /// 书签行装饰提供者：在 gutter 显示星标并给整行淡色背景。
@@ -99,7 +106,7 @@ impl EditorSlot {
                 cx,
             )
         });
-        Self {
+        let mut slot = Self {
             state,
             applied_revision: doc.revision(),
             subscription,
@@ -107,7 +114,38 @@ impl EditorSlot {
             _highlight_subscription: highlight_subscription,
             bookmarks,
             _bookmark_collection: bookmark_collection,
+            preview_scroll: ScrollHandle::new(),
+            preview_state: None,
+            preview_revision: 0,
+        };
+        slot.sync_preview(doc, cx);
+        slot
+    }
+
+    /// 同步 Markdown 预览状态：首次创建 `TextViewState`，内容变化时更新文本。
+    ///
+    /// 预览状态按标签页持久化，切换标签不会重建解析器或把内容高度瞬间清空。
+    pub fn sync_preview(&mut self, doc: &Document, cx: &mut Context<Workspace>) {
+        if !matches!(doc.syntax(), SyntaxId::Markdown) {
+            return;
         }
+        let revision = doc.revision();
+        if self
+            .preview_state
+            .as_ref()
+            .is_some_and(|_| self.preview_revision == revision)
+        {
+            return;
+        }
+        let content = doc.content().to_string();
+        if let Some(state) = &self.preview_state {
+            let state = state.clone();
+            state.update(cx, |state, cx| state.set_text(&content, cx));
+        } else {
+            let state = cx.new(|cx| TextViewState::markdown(&content, cx));
+            self.preview_state = Some(state);
+        }
+        self.preview_revision = revision;
     }
 
     /// 切换当前行书签并返回切换后的状态（true 表示添加）。
@@ -213,6 +251,7 @@ impl EditorSlot {
             }
             self.applied_revision = doc.revision();
         }
+        self.sync_preview(doc, cx);
     }
 }
 

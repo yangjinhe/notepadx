@@ -1,7 +1,7 @@
 //! Markdown 预览与标题大纲提取。
 
-use gpui_kit::component::text::TextView;
-use gpui_kit::ElementId;
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::Entity;
 
 /// 单个 Markdown 标题条目（行号为 1-based，便于跳转）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,9 +52,12 @@ pub fn extract_outline(content: &str) -> Vec<OutlineHeading> {
     headings
 }
 
-/// 生成可滚动的 Markdown 预览元素。
-pub fn preview_element(id: impl Into<ElementId>, content: &str) -> TextView {
-    TextView::markdown(id, content.to_string())
+/// 生成绑定到持久化 `TextViewState` 的 Markdown 预览元素。
+///
+/// 每个标签页持有独立的 `TextViewState`，切换标签不会重新创建解析状态或短暂丢失
+/// 内容高度，从而避免滚动位置被重置。
+pub fn preview_element(state: &Entity<TextViewState>) -> TextView {
+    TextView::new(state)
 }
 
 /// 为大纲条目生成带缩进的展示文本。

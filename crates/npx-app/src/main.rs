@@ -77,7 +77,11 @@ fn main() -> ExitCode {
         open_urls,
     };
 
-    let application = gpui_kit::application().with_assets(AppAssets);
+    // 桌面文本编辑器关闭最后一个窗口即退出；macOS 默认会保留无窗口进程，
+    // 此时原生菜单没有响应窗口会全部变灰，显式改为 LastWindowClosed 避免该状态。
+    let application = gpui_kit::application()
+        .with_assets(AppAssets)
+        .with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
     application.on_open_urls(move |urls| {
         if let Ok(mut guard) = open_urls_for_cb.lock() {
             guard.extend(urls);

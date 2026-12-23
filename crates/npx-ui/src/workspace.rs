@@ -932,6 +932,11 @@ impl Workspace {
                     .update(cx, |state, cx| state.set_highlighter(language, cx));
             }
         }
+        if let Some(doc) = self.documents.get(doc_id).cloned() {
+            if let Some(slot) = self.editors.get_mut(&doc_id) {
+                slot.sync_preview(&doc, cx);
+            }
+        }
         if changed {
             self.schedule_autosave(cx);
             if self.find.visible {
@@ -1428,6 +1433,11 @@ impl Workspace {
             slot.state
                 .update(cx, |state, cx| state.set_highlighter(language, cx));
         }
+        if let Some(doc) = self.documents.get(id).cloned() {
+            if let Some(slot) = self.editors.get_mut(&id) {
+                slot.sync_preview(&doc, cx);
+            }
+        }
         self.status = StatusMessage::success(format!("文件类型已切换为 {label}（手动）"));
         self.schedule_autosave(cx);
         cx.notify();
@@ -1447,6 +1457,11 @@ impl Workspace {
             let language = detected.highlighter_language().to_string();
             slot.state
                 .update(cx, |state, cx| state.set_highlighter(language, cx));
+        }
+        if let Some(doc) = self.documents.get(id).cloned() {
+            if let Some(slot) = self.editors.get_mut(&id) {
+                slot.sync_preview(&doc, cx);
+            }
         }
         self.status = StatusMessage::success(format!("文件类型已自动检测为 {label}"));
         self.schedule_autosave(cx);

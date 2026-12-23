@@ -946,6 +946,9 @@ impl Workspace {
     }
 
     /// 渲染只读的 Markdown 预览窗格；`bordered` 在分栏时绘制左侧分隔线。
+    ///
+    /// 滚动位置通过每个标签页（`EditorSlot`）独有的 `ScrollHandle` 跟踪，
+    /// 避免多个 Markdown 标签共用同一个滚动偏移，切换标签时被迫重置到顶部。
     pub(super) fn render_markdown_preview_pane(
         &self,
         doc_id: DocumentId,
@@ -953,6 +956,31 @@ impl Workspace {
         bordered: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let preview_scroll = self
+            .editors
+            .get(&doc_id)
+            .map(|slot| slot.preview_scroll.clone());
+        let preview_state = self
+            .editors
+            .get(&doc_id)
+            .and_then(|slot| slot.preview_state.clone());
+        let preview_body: AnyElement = match preview_state {
+            Some(state) => preview_element(&state).into_any_element(),
+            None => Label::new("正在准备 Markdown 预览...")
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element(),
+        };
+        let _ = content;
+        let scroll_container = div()
+            .id(format!("markdown-preview-scroll-{doc_id}"))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .px(px(24.))
+            .py(px(16.))
+            .when_some(preview_scroll, |this, handle| this.track_scroll(&handle))
+            .child(preview_body);
         v_flex()
             .size_full()
             .min_w(px(0.))
@@ -962,16 +990,7 @@ impl Workspace {
             .when(bordered, |this| {
                 this.border_l_1().border_color(cx.theme().border)
             })
-            .child(
-                div()
-                    .id("markdown-preview-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .px(px(24.))
-                    .py(px(16.))
-                    .child(preview_element(format!("md-preview-{doc_id}"), content)),
-            )
+            .child(scroll_container)
             .into_any_element()
     }
 
