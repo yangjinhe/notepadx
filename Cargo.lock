@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "npx-app"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -4312,7 +4312,7 @@ dependencies = [
 
 [[package]]
 name = "npx-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "chardetng",
@@ -4337,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "npx-plugin-api"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "npx-core",
@@ -4349,7 +4349,7 @@ dependencies = [
 
 [[package]]
 name = "npx-plugin-js"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "npx-core",
@@ -4365,7 +4365,7 @@ dependencies = [
 
 [[package]]
 name = "npx-ui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "async-trait",
