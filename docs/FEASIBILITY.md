@@ -17,7 +17,7 @@
 | 三端中文 IME | ⚠️ 必须真机验证 | GPUI 的 IME 实现依赖平台输入法事件，Linux（Wayland+Fcitx5 / X11+IBus）、macOS 简体拼音、Windows 微软拼音需要按计划手工冒烟验收，CI 无法覆盖。 |
 | 列块编辑（Alt+拖选） | ⚠️ 需要局部定制 | `gpui-component` 编辑器目前不提供列块多光标；`npx-ui` 预留 `EditorSlot` 封装，M2 可在该层做最小扩展。 |
 | 20–50MB 文件与 `<100ms` 冷启动 | ⚠️ 待基准验证 | 核心文本操作纯 Rust；编辑器基于 `gpui-component`，其文档说明适合约 5 万行级编辑。需要按计划在目标机器测冷启动与内存基线，并决定是否做分块加载。 |
-| JS 插件 YAML/TOML 互转 | ⚠️ 有限实现 | 内置 `json-yaml-tools` 是纯 JS 的常见子集转换器；复杂 YAML/TOML 应由核心 Rust `workbench` 提供命令（已实现并测试），后续可把核心转换暴露为内置命令。 |
+| JS 插件 YAML/TOML 互转 | ✅ 已收归核心 | 核心 Rust `workbench` 的 YAML/TOML 解析/互转与 JSON 压缩、排序、校验已暴露为内置工具命令；原重复的纯 JS `json-yaml-tools` 内置插件已移除，避免两套实现并存。 |
 | 单实例、原生菜单/托盘、系统文件关联 | ⏳ 未完成 | 计划 M4 项；`npx-app` 已包含 CLI、便携目录探测和窗口入口，单实例 IPC 与原生菜单待实现。 |
 | 安装包 | 🟡 部分完成 | 已配置 GitHub Actions 产出 Linux tar.gz、macOS `.dmg`/`.zip`、Windows `.zip`；AppImage、MSI、macOS 公证/Windows 签名需要额外证书与工具链。 |
 | 插件设置页与首次授权弹窗 | ⏳ 未完成 | 权限模型与 `settings.get` 协议已实现；图形化设置/授权确认 UI 待补。当前 AI 插件默认使用内置白名单与 manifest 默认设置。 |

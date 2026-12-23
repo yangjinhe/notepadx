@@ -38,6 +38,6 @@ pub use workbench::{
     base64_decode, base64_encode, convert_radix, decode_jwt, dedupe_lines, find_matches,
     format_csv, format_json, format_toml, format_xml, format_yaml, hex_decode, hex_encode,
     json_to_toml, json_to_yaml, remove_empty_lines, replace_all, sort_lines, toml_to_json,
-    trim_trailing_whitespace, url_decode, url_encode, yaml_to_json, MatchRange, ReplaceOutcome,
-    SearchOptions, SortOptions,
+    trim_trailing_whitespace, url_decode, url_encode, validate_json, yaml_to_json, MatchRange,
+    ReplaceOutcome, SearchOptions, SortOptions,
 };

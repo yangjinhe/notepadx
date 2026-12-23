@@ -85,7 +85,7 @@
 
 - [x] 哈希计算：MD5 / SHA-1 / SHA-256（选区或整个文档；注明 MD5/SHA-1 仅用于校验，不用于安全用途）。
 - [x] 进制转换：十进制 / 十六进制 / 八进制 / 二进制互转。
-- [x] **核心结构化转换命令**：将 `npx-core` `workbench` 的 YAML/TOML 解析与互转直接暴露为内置命令，补强内置 `json-yaml-tools` 纯 JS 子集转换器（原 `docs/FEASIBILITY.md` 遗留项）。
+- [x] **核心结构化转换命令**：将 `npx-core` `workbench` 的 YAML/TOML 解析与互转直接暴露为内置命令；原重复的纯 JS `json-yaml-tools` 内置插件已移除，JSON 压缩/按键名排序/校验一并收归核心工具。
 - 借鉴来源：notepad-- MD5/SHA、Notepad4 进制转换、原可行性评估。
 
 ### 7. CLI 基础增强

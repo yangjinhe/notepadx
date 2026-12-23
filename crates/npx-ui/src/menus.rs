@@ -376,6 +376,18 @@ pub fn menu_specs(plugins: &[PluginManifest], recent_files: &[PathBuf]) -> Vec<M
                     MenuAction::RunCommand("tools.json_format".into()),
                 ),
                 item(
+                    "压缩 JSON",
+                    MenuAction::RunCommand("tools.json_minify".into()),
+                ),
+                item(
+                    "JSON: 按键名排序并格式化",
+                    MenuAction::RunCommand("tools.json_sort_keys".into()),
+                ),
+                item(
+                    "校验 JSON",
+                    MenuAction::RunCommand("tools.json_validate".into()),
+                ),
+                item(
                     "格式化 XML",
                     MenuAction::RunCommand("tools.xml_format".into()),
                 ),

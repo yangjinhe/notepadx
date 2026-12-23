@@ -109,5 +109,4 @@ globalThis.onCommand = async function (ctx) {
 ## 内置插件
 
 - `ai-transform`：OpenAI 兼容接口（默认本地 Ollama `http://localhost:11434/v1`）改写/提问选中文本，Inline Diff 采纳。
-- `json-yaml-tools`：JSON 格式化/压缩/排序/校验、JSON↔YAML/TOML 常见子集转换。
 - `text-utils`：Base64/URL/Hex 编解码、JWT payload 解码到新标签、UUID 生成、行排序/去重/去空行/去行尾空白。

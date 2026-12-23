@@ -52,6 +52,12 @@ pub(super) fn build_editor_context_menu(
             "文本工具",
             NativeMenu::new()
                 .menu("格式化 JSON", context_menu_command("tools.json_format"))
+                .menu("压缩 JSON", context_menu_command("tools.json_minify"))
+                .menu(
+                    "JSON: 按键名排序并格式化",
+                    context_menu_command("tools.json_sort_keys"),
+                )
+                .menu("校验 JSON", context_menu_command("tools.json_validate"))
                 .menu("格式化 XML", context_menu_command("tools.xml_format"))
                 .menu("格式化 HTML", context_menu_command("tools.html_format"))
                 .menu("排序行", context_menu_command("tools.sort_lines"))

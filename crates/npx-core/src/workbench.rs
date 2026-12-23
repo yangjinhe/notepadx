@@ -247,6 +247,12 @@ pub fn format_json(input: &str, pretty: bool, sort_keys: bool) -> Result<String>
     Ok(out)
 }
 
+/// 校验 JSON 文本合法性；不修改输入内容。
+pub fn validate_json(input: &str) -> Result<()> {
+    let _: serde_json::Value = serde_json::from_str(input)?;
+    Ok(())
+}
+
 /// 递归按键名排序 JSON 对象，数组元素保持原顺序。
 fn sort_json_value(value: &mut serde_json::Value) {
     match value {
@@ -548,6 +554,8 @@ mod tests {
 
     #[test]
     fn format_structured_texts() {
+        assert!(validate_json(r#"{"a": [1, 2]}"#).is_ok());
+        assert!(validate_json("not json").is_err());
         let json = format_json(r#"{"b":1,"a":[2,3]}"#, true, true).unwrap();
         assert!(json.find("\"a\"").unwrap() < json.find("\"b\"").unwrap());
         assert!(format_json("not json", true, false).is_err());

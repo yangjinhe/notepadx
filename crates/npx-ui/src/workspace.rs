@@ -31,9 +31,9 @@ use npx_core::document::{disk_fingerprint, write_atomic, DiskFingerprint};
 use npx_core::{
     convert_radix, diff_texts, encoding_by_name, format_html, format_json, format_xml, hash_text,
     json_to_toml, json_to_yaml, parse_glob_list, search_files, sort_lines, toml_to_json,
-    yaml_to_json, CommandRegistry, CommandSource, CursorState, DocumentId, DocumentStore,
-    FileSearchOptions, FileSearchReport, HashAlgorithm, LineEnding, MarkdownViewMode, SessionStore,
-    SortOptions, SyntaxId,
+    validate_json, yaml_to_json, CommandRegistry, CommandSource, CursorState, DocumentId,
+    DocumentStore, FileSearchOptions, FileSearchReport, HashAlgorithm, LineEnding,
+    MarkdownViewMode, SessionStore, SortOptions, SyntaxId,
 };
 use npx_plugin_api::{
     DiffScope, HostBridge, HostError, PluginRuntime as _, RuntimeConfig, Selection, ToastLevel,
@@ -1475,8 +1475,18 @@ impl Workspace {
             return;
         };
         let input = doc.content().to_string();
+        if tool == "json_validate" {
+            match validate_json(&input) {
+                Ok(()) => self.status = StatusMessage::success("JSON 格式有效"),
+                Err(err) => self.status = StatusMessage::error(format!("JSON 校验失败: {err}")),
+            }
+            cx.notify();
+            return;
+        }
         let (label, result) = match tool {
             "json_format" => ("格式化 JSON", format_json(&input, true, false)),
+            "json_minify" => ("压缩 JSON", format_json(&input, false, false)),
+            "json_sort_keys" => ("按 key 排序并格式化 JSON", format_json(&input, true, true)),
             "xml_format" => ("格式化 XML", format_xml(&input)),
             "html_format" => ("格式化 HTML", format_html(&input)),
             "sort_lines" => ("排序行", Ok(sort_lines(&input, &SortOptions::default()))),

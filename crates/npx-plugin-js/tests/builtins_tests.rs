@@ -10,12 +10,9 @@ use npx_plugin_api::{
     ToastLevel,
 };
 use npx_plugin_js::QuickJsPluginManager;
-use serde_json::json;
 
 const AI_MANIFEST: &str = include_str!("../../../plugins-builtin/ai-transform/manifest.json");
 const AI_SOURCE: &str = include_str!("../../../plugins-builtin/ai-transform/index.js");
-const DATA_MANIFEST: &str = include_str!("../../../plugins-builtin/json-yaml-tools/manifest.json");
-const DATA_SOURCE: &str = include_str!("../../../plugins-builtin/json-yaml-tools/index.js");
 const TEXT_MANIFEST: &str = include_str!("../../../plugins-builtin/text-utils/manifest.json");
 const TEXT_SOURCE: &str = include_str!("../../../plugins-builtin/text-utils/index.js");
 
@@ -150,11 +147,7 @@ async fn load_builtins(host: Arc<BuiltinHost>) -> QuickJsPluginManager {
             ..RuntimeConfig::default()
         },
     );
-    for (manifest_text, source) in [
-        (AI_MANIFEST, AI_SOURCE),
-        (DATA_MANIFEST, DATA_SOURCE),
-        (TEXT_MANIFEST, TEXT_SOURCE),
-    ] {
+    for (manifest_text, source) in [(AI_MANIFEST, AI_SOURCE), (TEXT_MANIFEST, TEXT_SOURCE)] {
         let manifest = PluginManifest::from_json_str(manifest_text).unwrap();
         manager
             .load_inline(manifest, source.to_string())
@@ -169,11 +162,12 @@ async fn builtin_manifests_and_scripts_load() {
     let host = BuiltinHost::new("");
     let manager = load_builtins(host).await;
     let manifests = manager.plugins();
-    assert_eq!(manifests.len(), 3);
+    assert_eq!(manifests.len(), 2);
     assert!(manifests.iter().any(|m| m.id == "ai-transform"));
-    assert!(manifests.iter().any(|m| m.id == "json-yaml-tools"));
     assert!(manifests.iter().any(|m| m.id == "text-utils"));
-    assert!(manager.command_descriptors().len() >= 20);
+    // JSON/YAML/TOML 工具已收归核心内置命令，不再由重复的内置插件提供。
+    assert!(!manifests.iter().any(|m| m.id == "json-yaml-tools"));
+    assert!(manager.command_descriptors().len() >= 10);
     // AI 插件默认允许本地 Ollama 与 OpenAI，但未声明白名单的域名被拦截。
     let ai = manifests.iter().find(|m| m.id == "ai-transform").unwrap();
     assert!(ai
@@ -218,57 +212,4 @@ async fn text_utils_base64_roundtrip_and_jwt_decode() {
     let parsed: serde_json::Value = serde_json::from_str(&tab).unwrap();
     assert_eq!(parsed["payload"]["sub"], "123");
     assert_eq!(parsed["payload"]["name"], "张三");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn json_tools_format_sort_and_convert() {
-    let host = BuiltinHost::new(r#"{"b":1,"a":[2,3]}"#);
-    let manager = load_builtins(host.clone()).await;
-    let doc_id = DocumentId::new();
-
-    let rev = host.with(|s| s.revision);
-    manager
-        .execute_command("json-yaml-tools", "json.sort_keys", doc_id, rev)
-        .await
-        .unwrap();
-    let formatted = host.with(|s| s.doc_text.clone());
-    assert!(formatted.find("\"a\"").unwrap() < formatted.find("\"b\"").unwrap());
-    assert!(formatted.contains('\n'));
-
-    let rev = host.with(|s| s.revision);
-    manager
-        .execute_command("json-yaml-tools", "json.to_yaml", doc_id, rev)
-        .await
-        .unwrap();
-    let yaml = host.with(|s| s.doc_text.clone());
-    assert!(yaml.contains("a:"));
-    assert!(yaml.contains("b: 1"));
-
-    let rev = host.with(|s| s.revision);
-    manager
-        .execute_command("json-yaml-tools", "yaml.to_json", doc_id, rev)
-        .await
-        .unwrap();
-    let back: serde_json::Value = serde_json::from_str(&host.with(|s| s.doc_text.clone())).unwrap();
-    assert_eq!(back, json!({"a": [2, 3], "b": 1}));
-
-    host.with(|s| s.doc_text = r#"{"name":"x","nested":{"k":1}}"#.into());
-    let rev = host.with(|s| s.revision);
-    manager
-        .execute_command("json-yaml-tools", "json.to_toml", doc_id, rev)
-        .await
-        .unwrap();
-    let toml_text = host.with(|s| s.doc_text.clone());
-    assert!(toml_text.contains("name = \"x\""));
-    assert!(toml_text.contains("[nested]"));
-    assert!(toml_text.contains("k = 1"));
-
-    let rev = host.with(|s| s.revision);
-    manager
-        .execute_command("json-yaml-tools", "toml.to_json", doc_id, rev)
-        .await
-        .unwrap();
-    let toml_back: serde_json::Value =
-        serde_json::from_str(&host.with(|s| s.doc_text.clone())).unwrap();
-    assert_eq!(toml_back["nested"]["k"], 1);
 }

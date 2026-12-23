@@ -2,6 +2,14 @@
 
 ## 未发布
 
+### 变更
+
+- **合并重复的 JSON/YAML/TOML 工具**：移除内置 `json-yaml-tools` 插件，统一由核心 Rust
+  工具提供 JSON / YAML / TOML 能力，避免“工具”菜单与插件菜单出现同名或等价功能。原插件
+  独有的 JSON 压缩、按 key 排序并格式化、JSON 校验已补齐为 `tools.json_minify`、
+  `tools.json_sort_keys`、`tools.json_validate` 内置命令，并加入主菜单、右键“文本工具”
+  和命令面板；内置插件数量由 3 款调整为 2 款（`ai-transform`、`text-utils`）。
+
 ### 修复
 
 - **未命名标签页编号复用**：新建 `Untitled-N` 时改为复用当前打开标签中未占用的最小正整数，
