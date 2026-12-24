@@ -162,6 +162,6 @@ git push origin v0.1.0
 
 发布工作流会构建并上传：
 
-- Linux：`notepadx-<version>-linux-x86_64.tar.gz`
+- Linux：`notepadx-<version>-linux-x86_64.tar.gz`（在 Debian 12 容器内构建，要求 glibc ≥ 2.36，兼容 Debian 12/13、Ubuntu 22.04+）
 - macOS：`NotepadX.app` 打包的 `.dmg` 与 `.zip`（arm64 / x86_64）
 - Windows：`notepadx-<version>-windows-x86_64.zip`
