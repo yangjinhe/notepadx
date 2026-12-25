@@ -49,6 +49,7 @@ jobs:
         run: cargo build --release --locked -p npx-app
 
       - name: Verify glibc requirement
+        shell: bash
         run: |
           set -euo pipefail
           # 若以后构建方式被改回宿主机 runner，这里会阻止高 glibc 依赖再次漏进产物。
